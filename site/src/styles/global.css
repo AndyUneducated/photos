@@ -223,7 +223,9 @@ html.is-locked body > :not(.gate) {
    PhotoSwipe overrides
    ===================================================================== */
 
-.pswp {
+/* `.pswp.pswp`: photoswipe/style.css is loaded after this file and sets the same variables on
+   `.pswp`, so a single class here lost every one of them. */
+.pswp.pswp {
   --pswp-bg: #08080a;
   --pswp-placeholder-bg: #151518;
   --pswp-icon-color: #f2f1ee;

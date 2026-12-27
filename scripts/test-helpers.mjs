@@ -81,7 +81,8 @@ export async function createSandbox(label) {
   const remote = join(dir, 'github.git');
   const rejectFlag = join(dir, 'reject-pushes');
   const machines = [];
-  let seed = Math.floor(Math.random() * 1e6);
+  // Fixed, so every run makes the same pictures; each sandbox still gets its own series.
+  let seed = [...label].reduce((sum, ch) => sum * 31 + ch.charCodeAt(0), 7) % 1e6;
 
   await mkdir(dir, { recursive: true });
   await run('git', ['init', '--quiet', '--bare', '-b', 'main', remote], dir);

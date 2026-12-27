@@ -399,12 +399,50 @@ export async function describeDivergence({ localHead, remoteCommit, base }) {
  * are brought in, things it deleted are removed. Without a recorded base (a machine that predates
  * sync tracking) nothing can be called a deletion, so it degrades to a union — the safe direction.
  *
- * @returns {{ manifest: object, addFiles: string[], removeFiles: string[] }}
+ *
+ * Two cases where "keyed by id" alone would lose something are handled first:
+ *   - Both computers created an album under the same id since the last sync (a Chinese title
+ *     gives an id that is just the date). They are two albums: this computer's gets a new id and
+ *     its files move with it, instead of its title, cover and location choice vanishing into the
+ *     other one.
+ *   - This computer added photos to an album the other one deleted. The album comes back holding
+ *     those photos, rather than the photos being dropped without a word.
+ *
+ * @returns {{ manifest: object, addFiles: string[], removeFiles: string[], moves: { from: string, to: string }[] }}
  */
 export async function mergedManifest({ localHead, remoteCommit, base }) {
   const local = (await readManifestAt(localHead)) || { albums: [], photos: [] };
   const remote = (await readManifestAt(remoteCommit)) || { albums: [], photos: [] };
   const baseManifest = base ? await readManifestAt(base) : null;
+
+  const toFiles = (p) => [p.web, p.thumb].map((path) => path.replace(/^p\//, 'albums/'));
+  // Where a photo's files are in this computer's commit, when the merge gives them a new home.
+  const filesInLocalCommit = new Map();
+  const moves = [];
+  if (baseManifest) {
+    const baseAlbumIds = new Set(baseManifest.albums.map((a) => a.id));
+    const remoteAlbumIds = new Set(remote.albums.map((a) => a.id));
+    const remotePhotoIds = new Set(remote.photos.map((p) => p.id));
+    const taken = new Set([...remote.albums, ...local.albums, ...baseManifest.albums].map((a) => a.id));
+    for (const album of [...local.albums]) {
+      if (!remoteAlbumIds.has(album.id) || baseAlbumIds.has(album.id)) continue;
+      const own = local.photos.filter((p) => p.albumId === album.id && !remotePhotoIds.has(p.id));
+      if (own.length === 0) continue; // the same photos on both sides: one album after all
+
+      let id;
+      for (let n = 2; taken.has((id = `${album.id}-${n}`)); n++);
+      taken.add(id);
+      local.albums[local.albums.indexOf(album)] = { ...album, id };
+      for (const photo of own) {
+        const moved = { ...photo, albumId: id, web: `p/${id}/w/${photo.id}.avif`, thumb: `p/${id}/t/${photo.id}.avif` };
+        const from = toFiles(photo);
+        const to = toFiles(moved);
+        filesInLocalCommit.set(photo.id, from);
+        moves.push({ from: from[0], to: to[0] }, { from: from[1], to: to[1] });
+        local.photos[local.photos.indexOf(photo)] = moved;
+      }
+    }
+  }
 
   const merge = (key) => {
     const baseIds = baseManifest ? new Set(baseManifest[key].map((x) => x.id)) : new Set();
@@ -419,14 +457,22 @@ export async function mergedManifest({ localHead, remoteCommit, base }) {
   const albums = merge('albums');
   const photos = merge('photos');
   const albumIds = new Set(albums.items.map((a) => a.id));
+  // Photos added here to an album that is gone from the merge: bring the album back for them.
+  for (const photo of photos.added) {
+    if (albumIds.has(photo.albumId)) continue;
+    const album = local.albums.find((a) => a.id === photo.albumId);
+    if (!album) continue;
+    albums.items.push(album);
+    albumIds.add(album.id);
+  }
   const keptPhotos = photos.items.filter((p) => albumIds.has(p.albumId));
   const populated = new Set(keptPhotos.map((p) => p.albumId));
 
-  const files = (p) => [p.web, p.thumb].map((path) => path.replace(/^p\//, 'albums/'));
   return {
     manifest: { ...remote, albums: albums.items.filter((a) => populated.has(a.id)), photos: keptPhotos },
-    addFiles: photos.added.filter((p) => albumIds.has(p.albumId)).flatMap(files),
-    removeFiles: photos.removed.flatMap(files),
+    addFiles: photos.added.filter((p) => albumIds.has(p.albumId)).flatMap((p) => filesInLocalCommit.get(p.id) || toFiles(p)),
+    removeFiles: photos.removed.flatMap(toFiles),
+    moves,
   };
 }
 

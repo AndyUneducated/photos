@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import sharp from 'sharp';
 
-import { decodeHeif, isHeif } from './heif.mjs';
+import { decodeHeif, isAvif, isHeif } from './heif.mjs';
 import { convertToSrgb, planColourConversion } from './color.mjs';
 import { readExif } from './exif.mjs';
 import { addExif, buildExif } from './avif-exif.mjs';
@@ -53,7 +53,7 @@ export async function processPhoto(filePath, opts) {
   const meta = await readExif(source);
   const notes = [];
 
-  const { pipeline, colourPlan, autoRotate } = isHeif(source)
+  const { pipeline, colourPlan, autoRotate } = isHeif(source) && !isAvif(source)
     ? await openHeif(source, meta, notes)
     : await openWithSharp(source, notes);
 

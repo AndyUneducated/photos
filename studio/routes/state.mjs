@@ -15,6 +15,7 @@ import { activeOperation, galleryTransaction, getOperation, startOperation, tran
 import { defaultConcurrency } from '../lib/pool.mjs';
 import { listStaged } from '../lib/staging.mjs';
 import { accepted, asyncRoute, readResolution } from './http.mjs';
+import { runningJobId } from './process.mjs';
 
 const CONFIG_PATH = join(ROOT, 'config.json');
 
@@ -47,6 +48,7 @@ router.get('/api/state', asyncRoute(async (_req, res) => {
     photoCount: manifest.photos.length,
     staged: await listStaged(),
     operation: activeOperation(),
+    processing: runningJobId(),
     recovery: takeRecovery(),
   });
 }));

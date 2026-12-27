@@ -19,6 +19,7 @@ import {
   writePhotoFiles,
 } from '../lib/gallery.mjs';
 import { StudioError } from '../lib/errors.mjs';
+import { fuzzCoordinates } from '../lib/exif.mjs';
 import { reverseGeocode } from '../lib/geocode.mjs';
 import { galleryTransaction, startOperation, transactionSteps } from '../lib/operations.mjs';
 import { clearStaging, readMeta, stagingDir } from '../lib/staging.mjs';
@@ -167,9 +168,12 @@ async function copyIntoAlbum(step, { staged, album, manifest, config, captions, 
 
     if (album.showLocation && photo.gps) {
       if (config.reverseGeocode) step.detail = `${done} of ${staged.length}: looking up where ${meta.name} was taken`;
+      // Published to about a kilometre: enough for "where was this", not enough to find a front
+      // door. The label is looked up from the real spot, which only the lookup's rounding leaves.
+      const shown = fuzzCoordinates(photo.gps, 0.01);
       entry.location = {
-        lat: round(photo.gps.lat, 6),
-        lon: round(photo.gps.lon, 6),
+        lat: round(shown.lat, 6),
+        lon: round(shown.lon, 6),
         label: config.reverseGeocode ? await reverseGeocode(photo.gps.lat, photo.gps.lon) : null,
       };
       if (!entry.location.label) delete entry.location.label;

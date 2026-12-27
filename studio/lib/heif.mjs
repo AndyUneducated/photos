@@ -21,8 +21,19 @@ const HEIF_BRANDS = new Set([
   'heic', 'heix', 'heim', 'heis', // HEVC single image / image sequence
   'hevc', 'hevx', 'hevm', 'hevs',
   'mif1', 'msf1', 'miaf', // generic MIAF, used by some Sony firmware
-  'avif', 'avis', // AV1 in HEIF; sharp can read these natively but we handle them too
+  'avif', 'avis', // AV1 in HEIF: the same container, but see isAvif
 ]);
+
+/**
+ * AVIF is HEIF's container around AV1 pictures. The libheif build used here has no AV1 decoder
+ * (it fails with "Support for this compression format has not been built in"), while sharp reads
+ * AVIF natively, so these go to sharp.
+ */
+export function isAvif(buf) {
+  if (buf.length < 12 || buf.toString('latin1', 4, 8) !== 'ftyp') return false;
+  const major = buf.toString('latin1', 8, 12);
+  return major === 'avif' || major === 'avis';
+}
 
 /**
  * Reads the `ftyp` box to decide whether this is a HEIF-family file. Extension sniffing is not

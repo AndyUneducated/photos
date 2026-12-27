@@ -217,6 +217,31 @@ try {
   check('A: publishing works again', op.state === 'done' && op.result.git.pushed, summary(op));
   check('GitHub has everything from before plus A9', sameSet(await remoteTitles(), [...titlesBefore, 'A9']), (await remoteTitles()).join(','));
 
+  console.log('\nTwo computers each make an album that gets the same id');
+  // Chinese titles give an id that is only the date, so two albums of one day collide.
+  op = await b.runOp('/api/sync', {});
+  op = await a.publish('三月', { push: false });
+  check('A: local album 三月', op.state === 'done' && op.result.album.id === '2026-01-01', `${summary(op)} ${op.result?.album?.id}`);
+  op = await b.publish('春天');
+  check('B: album 春天 published under the same id', op.state === 'done' && op.result.git.pushed && op.result.album.id === '2026-01-01', `${summary(op)} ${op.result?.album?.id}`);
+  const a10 = await a.stage('A10');
+  op = await a.publishStaged(a10, 'A10');
+  check('A: the next publish stops with a conflict', op.state === 'conflict', summary(op));
+  op = await a.publishStaged(a10, 'A10', { resolution: { action: 'merge', remoteCommit: op.error.conflict.remoteCommit } });
+  check('A: keep-both succeeded', op.state === 'done' && op.result.git.pushed, summary(op));
+  const twins = await remoteManifest();
+  const spring = twins.albums.find((x) => x.title === '春天');
+  const march = twins.albums.find((x) => x.title === '三月');
+  check('both albums are on GitHub under their own titles and ids',
+    spring?.id === '2026-01-01' && march?.id === '2026-01-01-2' && spring.photoCount === 1 && march.photoCount === 1,
+    JSON.stringify(twins.albums.filter((x) => x.id.startsWith('2026-01-01') && x.id.length < 14)));
+  const marchPhoto = twins.photos.find((x) => x.albumId === '2026-01-01-2');
+  check('the moved album’s photo points at its new folder, and the files are there',
+    marchPhoto?.web === `p/2026-01-01-2/w/${marchPhoto?.id}.avif`
+    && (await readFile(join(a.dir, 'gallery', 'albums', '2026-01-01-2', 'w', `${marchPhoto.id}.avif`)).then((d) => d.length > 500, () => false))
+    && (await readFile(join(a.dir, 'gallery', 'albums', '2026-01-01-2', 't', `${marchPhoto.id}.avif`)).then((d) => d.length > 100, () => false)));
+  check('A: local matches GitHub after the merge', (await a.tree()) === (await remoteTree()) && !(await a.dirty()));
+
   console.log('\nA second copy of the studio does not disturb the first');
   await writeFile(join(a.dir, 'studio', '.state', 'journal.json'), JSON.stringify({
     opId: 'live', kind: 'publish', title: 'Publishing “In progress”', startedAt: Date.now(), head: await a.head(),

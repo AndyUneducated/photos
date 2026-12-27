@@ -152,6 +152,11 @@ try {
   // Built the way CI builds it, from the sandbox studio's own gallery: its manifest, then its
   // photo files under dist/p. That way the downloads below hold files the studio really made.
   console.log('\nSite');
+  // Two albums with one title, as two batches of old prints would be: each needs its own folder
+  // in the ZIP, or one photo silently replaces the other when it is unpacked.
+  await a.publish('Twins', { push: false });
+  await a.publish('Twins', { push: false });
+
   // A passcode this test knows, so the gate can be tried with a wrong one and the right one.
   const PASSCODE = 'open-sesame';
   const gateOp = await a.runOp('/api/settings', { passcode: PASSCODE, push: false });
@@ -249,6 +254,16 @@ try {
   const folders = new Set(all.map((f) => f.path.split('/')[0]));
   check('“All” puts each album in its own folder', folders.size === manifest.albums.length && all.length === manifest.photos.length,
     `${folders.size} folders, ${all.length} files`);
+  check('two albums with the same title get a folder each', folders.has('Twins') && folders.has('Twins (2)'), [...folders].join(', '));
+
+  // Closing the panel while it works saves nothing and gives the button back.
+  await page.eval(`document.querySelector('.dl-panel__close')?.click()`);
+  const savedBefore = (await readdir(DOWNLOADS)).length;
+  await page.eval(`document.getElementById('album-download').click(); document.querySelector('.dl-panel__close').click()`);
+  await sleep(1500);
+  const afterCancel = await page.eval(`({ panel: Boolean(document.querySelector('.dl-panel')), disabled: document.getElementById('album-download').disabled })`);
+  check('cancelling a download saves no file and frees the button',
+    !afterCancel.panel && !afterCancel.disabled && (await readdir(DOWNLOADS)).length === savedBefore, JSON.stringify(afterCancel));
   check('a “/” in an album title does not split the folder', folders.has('A4-MILC'), [...folders].join(', '));
 
   // A phone: the share sheet instead of a ZIP. Headless Chrome has no share sheet, so the page's
@@ -332,6 +347,38 @@ try {
   await page.waitFor(`document.querySelector('.pswp--info-open')`, 'info panel');
   check('the info button opens the photo details', true);
   await page.shot('12-lightbox-info');
+
+  // The caption is this photo's own, the address follows the photo, and the keys work.
+  const shown = await page.eval(`(() => {
+    const tiles = [...document.querySelectorAll('a.tile:not(.is-hidden)')].map((t) => t.dataset.id);
+    const meta = JSON.parse(document.getElementById('photo-meta').textContent);
+    return { tiles, date: meta[tiles[0]].date, caption: document.querySelector('.pswp-caption').textContent, hash: location.hash,
+      bg: getComputedStyle(document.querySelector('.pswp')).getPropertyValue('--pswp-bg').trim() };
+  })()`);
+  check('the caption shows the open photo’s date', Boolean(shown.date) && shown.caption.includes(shown.date), JSON.stringify(shown).slice(0, 300));
+  check('the address names the open photo', shown.hash === `#p=${shown.tiles[0]}`, shown.hash);
+  check('the site’s own lightbox colours apply', shown.bg === '#08080a', shown.bg);
+  const press = async (key, code) => {
+    await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: code });
+    await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code });
+  };
+  if (shown.tiles.length > 1) {
+    await press('ArrowRight', 39);
+    await page.waitFor(`location.hash === ${JSON.stringify(`#p=${shown.tiles[1]}`)}`, 'the next photo');
+    check('the right arrow goes to the next photo and the address follows', true);
+  }
+  await press('Escape', 27);
+  await page.waitFor(`!document.querySelector('.pswp--open') && location.hash === ''`, 'the lightbox closing');
+  check('Escape closes the lightbox and clears the address', true);
+
+  // A link to one photo opens that photo.
+  const linked = shown.tiles[shown.tiles.length - 1];
+  await page.goto(`${site}?linked=1#p=${linked}`);
+  await page.waitFor(`document.querySelector('.pswp__button--download')?.getAttribute('download')`, 'the linked photo', 15000);
+  const opened = await page.eval(`({ name: document.querySelector('.pswp__button--download').getAttribute('download'),
+    want: document.querySelector('a.tile[data-id=${JSON.stringify(linked)}]').dataset.file, hash: location.hash })`);
+  check('a #p= link opens that very photo', opened.name === opened.want && opened.hash === `#p=${linked}`, JSON.stringify(opened));
+  await page.shot('13-lightbox-linked');
 
   // A site with a single album: no filter, and the download carries the album's name, not the site's.
   const sole = manifest.albums.find((x) => x.title === 'A4/MILC');

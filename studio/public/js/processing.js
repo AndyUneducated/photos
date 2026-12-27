@@ -32,6 +32,18 @@ export async function startProcessing() {
   }
 }
 
+/** Picks a run back up after the page was reloaded while it was going. */
+export function resumeProcessing(jobId) {
+  if (state.polling) return;
+  $('panel-review').hidden = false;
+  $('progress').hidden = false;
+  $('process-btn').disabled = true;
+  state.processToast = toast('Processing photos', 'progress');
+  state.processStartedAt = Date.now();
+  state.jobId = jobId;
+  pollJob();
+}
+
 /** The processing milestones, in the same shape as a server operation's steps. */
 function processSteps(job) {
   const total = job.items.length;

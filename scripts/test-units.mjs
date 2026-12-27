@@ -109,6 +109,13 @@ try {
     const have = await corners(got.web.data);
     check(`orientation ${orientation} comes out as sharp's own auto-rotation does`, sameCorners(want, have),
       `${got.web.width}×${got.web.height} ${JSON.stringify(have)} vs ${JSON.stringify(want)}`);
+
+    // The same picture as an AVIF original, which the studio also accepts.
+    const avifFile = join(WORK, `o${orientation}.avif`);
+    await writeFile(avifFile, await sharp(raw, { raw: { width: w, height: h, channels: 3 } }).withMetadata({ orientation }).avif({ quality: 90 }).toBuffer());
+    const fromAvif = await processPhoto(avifFile, opts).then((r) => corners(r.web.data), (err) => ({ error: err.message }));
+    const wantAvif = await corners(await sharp(avifFile).rotate().png().toBuffer());
+    check(`an AVIF original in orientation ${orientation} is read, and comes out upright`, !fromAvif.error && sameCorners(wantAvif, fromAvif), JSON.stringify(fromAvif));
   }
 
   // ------------------------------------------------------------------ how the site reads a manifest

@@ -4,6 +4,7 @@ import { HandledError, api } from './api.js';
 import { $, fmtBytes, state } from './core.js';
 import { renderAlbums, renderSettings } from './manage.js';
 import { followOperation, runOperation } from './operations.js';
+import { resumeProcessing } from './processing.js';
 import { renderReview } from './review.js';
 import { toast } from './toasts.js';
 import { renderFileList } from './upload.js';
@@ -85,6 +86,8 @@ function restoreSession(data) {
     }
     toast(`Restored ${restored} photos from your last session. Ones that were not processed yet can be processed again.`, 'info');
   }
+
+  if (data.processing) resumeProcessing(data.processing);
 
   if (data.operation) {
     const t = toast(data.operation.title, 'progress');

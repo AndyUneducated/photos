@@ -96,6 +96,12 @@ export async function runBatch(tasks, { opts, concurrency, onEvent = () => {}, i
           pump(worker);
         });
 
+        // A thread that ends without a word (killed by the system) while holding a photo would
+        // leave the batch waiting for ever; treat it like a crash.
+        worker.on('exit', (code) => {
+          if (!settled && worker.busy) worker.emit('error', new Error(`A processing thread stopped unexpectedly (exit code ${code}).`));
+        });
+
         worker.on('error', (err) => {
           // A worker-level error (usually out of memory in the WASM heap) kills that thread, so we
           // fail the task it was holding and keep the remaining workers going.

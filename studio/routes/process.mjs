@@ -20,9 +20,25 @@ const jobs = new Map();
 
 export const router = express.Router();
 
+/** The processing run in progress, if any, so a reloaded page can pick it up again. */
+export function runningJobId() {
+  for (const job of jobs.values()) if (job.state === 'running') return job.id;
+  return null;
+}
+
 router.post('/api/process', asyncRoute(async (req, res) => {
   const fileIds = Array.isArray(req.body?.fileIds) ? req.body.fileIds : [];
   if (fileIds.length === 0) throw new StudioError('There are no files to process.', { status: 400, code: 'no-files' });
+
+  // One run at a time: a page reloaded mid-run sees the photos as unprocessed and would start a
+  // second run over the same files.
+  if (runningJobId()) {
+    throw new StudioError('Photos are still being processed.', {
+      status: 409,
+      code: 'busy',
+      hint: 'Wait for the current run to finish; reload the page to see its progress.',
+    });
+  }
 
   const config = await loadConfig();
   const quality = normalizeTier(req.body?.quality);

@@ -74,8 +74,8 @@ saving a snapshot, uploading with a percentage), so a stall is visible and a fai
 it got. Errors give a plain explanation and what to do, with a **Technical details** block that
 can be copied into a bug report.
 
-Nothing is lost by closing the window part-way. Photos already copied in or processed reappear on
-the next start, and a publish that was cut off is either confirmed (if GitHub had already received
+Nothing is lost by closing or reloading the window part-way. A processing run carries on and the
+page picks it up again; photos already copied in or processed reappear on the next start, and a publish that was cut off is either confirmed (if GitHub had already received
 it) or rolled back so it can simply be run again.
 
 ### Setting up a new computer
@@ -154,7 +154,9 @@ If you ever want a real login, deploy `dist/` to Cloudflare Pages behind Cloudfl
 (also free, up to 50 users). No site code would need to change.
 
 **Location data is stripped by default.** GPS coordinates are only written when you tick
-"show this album's location" at publish time, per album. Leave it off for anything shot at home.
+"show this album's location" at publish time, per album, and then rounded to about a kilometre:
+enough to say where a photo was taken, not enough to find a front door. Leave it off for anything
+shot at home all the same.
 
 ---
 
@@ -204,7 +206,9 @@ their photos. The studio therefore remembers what GitHub held the last time this
 The three choices when both changed:
 
 - **Keep both** — take GitHub's gallery, re-apply what this computer added or deleted since it
-  last synced, then add this change.
+  last synced, then add this change. Two albums that both computers made under the same id (two
+  Chinese-titled albums of one day) stay two albums, and photos this computer added to an album
+  the other one deleted bring that album back rather than being dropped.
 - **Overwrite GitHub with this computer** — the dialog names every album this would remove from
   the site.
 - **Cancel** — nothing changes anywhere; photos waiting to publish stay in the studio.

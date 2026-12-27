@@ -22,14 +22,14 @@ const REPO = resolve(import.meta.dirname, '..');
 const PORT = 4479;
 const BASE = `http://127.0.0.1:${PORT}`;
 
-// Generated rather than taken from samples/: a sample that has really been published would be
-// refused as a duplicate, and a fresh clone has no samples at all. The seed makes it unique.
+// Generated rather than taken from samples/: a fresh clone has no samples at all.
 let sample = process.argv[2];
 if (!sample) {
   const dir = join(tmpdir(), `photos-test-${process.pid}`);
   await mkdir(dir, { recursive: true });
   sample = join(dir, 'synthetic.jpg');
-  await writeFile(sample, await syntheticPhoto(Date.now() % 1e9));
+  // A fixed seed: the same picture every run, so the size comparison between tiers is too.
+  await writeFile(sample, await syntheticPhoto(20261019));
 }
 
 // What this checkout looks like before the test, to prove afterwards that nothing here changed.
@@ -73,9 +73,14 @@ try {
   // ---------------------------------------------------------------- process
   const { jobId } = await post('/api/process', { fileIds: [staged.fileId] });
   check('processing job created', Boolean(jobId));
+  // A page reloaded now must be able to find this run, and must not be able to start another.
+  check('the running job is reported to a reloading page', (await get('/api/state')).processing === jobId);
+  const second = await fetch(`${BASE}/api/process`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileIds: [staged.fileId] }) });
+  check('a second run over the same photos is refused meanwhile', second.status === 409, String(second.status));
 
   const job = await waitForJob(jobId);
   check('processing job finished', job.state === 'done', job.state);
+  check('and is no longer reported as running', (await get('/api/state')).processing === null);
 
   const item = job.items[0];
   check('photo processed successfully', item.state === 'ready', item.error || item.state);
@@ -215,6 +220,21 @@ try {
   check('album deleted', deleted.removed === 1, JSON.stringify(deleted).slice(0, 200));
   check('usage back to the original after delete', deleted.budget.usedBytes === usedBefore);
   check('album directory removed', !(await exists(join(ROOT, 'gallery', 'albums', albumId))));
+
+  // ---------------------------------------------------------------- location, when asked for
+  // The synthetic photo carries GPS (37.775, -122.4194). An album that opts in publishes it
+  // rounded to about a kilometre; the place-name lookup is switched off so nothing leaves the test.
+  const cfgPath = join(ROOT, 'config.json');
+  await writeFile(cfgPath, JSON.stringify({ ...JSON.parse(await readFile(cfgPath, 'utf8')), reverseGeocode: false }, null, 2));
+  const located = await post('/api/stage?name=located.jpg', await syntheticPhoto(4242), 'application/octet-stream');
+  await waitForJob((await post('/api/process', { fileIds: [located.fileId] })).jobId);
+  const locOp = await runOp('/api/publish', { fileIds: [located.fileId], title: 'Located', showLocation: true, push: false });
+  const locPhoto = JSON.parse(await readFile(join(ROOT, 'gallery', 'manifest.json'), 'utf8')).photos.find((p) => p.albumId === locOp.result?.album?.id);
+  check('an album that opts in gets a location, rounded to about a kilometre',
+    locPhoto?.location?.lat === 37.78 && locPhoto?.location?.lon === -122.42 && !('label' in locPhoto.location),
+    JSON.stringify(locPhoto?.location ?? locOp.error));
+  const locFile = await readFile(join(ROOT, 'gallery', 'albums', locOp.result.album.id, 'w', `${locPhoto.id}.avif`));
+  check('the published file itself still carries no GPS', !locFile.includes(Buffer.from('GPS')) && (await (await import('exifr')).default.parse(locFile, { gps: true }).catch(() => null))?.latitude === undefined);
 
   // ---------------------------------------------------------------- settings publish
   // A passcode change is worthless if it only lands in the working tree: the site rebuilds on

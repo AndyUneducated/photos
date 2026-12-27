@@ -24,7 +24,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { ROOT, galleryFile, saveManifest } from './gallery.mjs';
 import { StudioError, describeError } from './errors.mjs';
@@ -258,12 +258,20 @@ export async function galleryTransaction(op, { message, push = true, resolution 
           const merged = await mergedManifest(remoteState);
           await checkoutGallery(remoteState.remoteCommit);
           await restoreFiles(snapshot, merged.addFiles.filter((file) => galleryFile(file)));
+          // An album both computers created under one id: this computer's copy moves to its new id.
+          for (const { from, to } of merged.moves) {
+            const [source, target] = [galleryFile(from), galleryFile(to)];
+            if (!source || !target) continue;
+            await mkdir(dirname(target), { recursive: true });
+            await rename(source, target);
+          }
           for (const file of merged.removeFiles) {
             const path = galleryFile(file);
             if (path) await rm(path, { force: true });
           }
           await saveManifest(merged.manifest);
-          step.detail = `Kept ${merged.manifest.albums.length} albums from both computers.`;
+          step.detail = `Kept ${merged.manifest.albums.length} albums from both computers.`
+            + (merged.moves.length ? ' An album made on both under the same name is kept as two.' : '');
         }
       });
     }
