@@ -46,7 +46,7 @@ if (process.env.PHOTOS_EXIF_TZ_CHILD) {
 const files = await sampleFiles();
 if (files.length === 0) {
   console.log(`No images in ${SAMPLES}/, skipped. Drop a few camera originals in there and run it again.`);
-  process.exit(0);
+  process.exit(77); // "skipped" to test-all.mjs, which must not count this as a pass
 }
 
 let failures = 0;

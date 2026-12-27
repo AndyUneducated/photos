@@ -5,7 +5,8 @@
  *
  * The decoder tests need real camera files in samples/ and are skipped without them, and the UI
  * test skips itself without Chrome or Edge; everything else generates its own data and runs
- * anywhere, including a fresh clone.
+ * anywhere, including a fresh clone. A suite that skipped itself (exit code 77) is listed as
+ * skipped, never as ok: the summary says what was really checked on this machine.
  */
 
 import { spawn } from 'node:child_process';
@@ -43,6 +44,7 @@ await suite('site: a single album still shows its name', async () => {
   console.log(`  PASS  header shows "${album.title}" with no filter row`);
 });
 
+await suite('units: formatting, ZIP, album paths, orientation, manifest reading, collect', () => node(['scripts/test-units.mjs']));
 await suite('studio: stage, process, publish, delete', () => node(['scripts/test-studio.mjs']));
 await suite('studio: publishing from two computers', () => node(['scripts/test-sync.mjs']));
 await suite('downloads: EXIF, ZIP, backfill', () => node(['scripts/test-download.mjs']));
@@ -58,7 +60,10 @@ if (existsSync(join(ROOT, 'samples', 'nokia_ski.heic'))) {
 console.log('\n================ summary');
 for (const r of results) console.log(`  ${r.status.padEnd(8)}  ${r.name}${r.error ? ` — ${r.error}` : ''}`);
 const failed = results.filter((r) => r.status === 'FAIL').length;
-console.log(failed ? `\n${failed} suite(s) failed.` : '\nAll suites passed.');
+const skipped = results.filter((r) => r.status.startsWith('skipped')).length;
+console.log(failed
+  ? `\n${failed} suite(s) failed.`
+  : skipped ? `\nAll suites that could run here passed; ${skipped} skipped.` : '\nAll suites passed.');
 process.exit(failed ? 1 : 0);
 
 async function suite(name, fn) {
@@ -67,7 +72,8 @@ async function suite(name, fn) {
     await fn();
     results.push({ name, status: 'ok' });
   } catch (err) {
-    results.push({ name, status: 'FAIL', error: err.message.split('\n')[0] });
+    if (err.skipped) results.push({ name, status: 'skipped' });
+    else results.push({ name, status: 'FAIL', error: err.message.split('\n')[0] });
   }
 }
 
@@ -75,6 +81,11 @@ function node(args, env = {}) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(process.execPath, args, { cwd: ROOT, stdio: 'inherit', env: { ...process.env, ...env } });
     child.on('error', reject);
-    child.on('close', (code) => (code === 0 ? resolvePromise() : reject(new Error(`${args.join(' ')} exited with ${code}`))));
+    child.on('close', (code) => {
+      if (code === 0) return resolvePromise();
+      const err = new Error(`${args.join(' ')} exited with ${code}`);
+      err.skipped = code === 77;
+      reject(err);
+    });
   });
 }

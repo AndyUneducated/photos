@@ -226,9 +226,9 @@ export async function createSandbox(label) {
   };
 }
 
-export function run(cmd, args, cwd = ROOT) {
+export function run(cmd, args, cwd = ROOT, env) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(cmd, args, { cwd, windowsHide: true });
+    const child = spawn(cmd, args, { cwd, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d; });

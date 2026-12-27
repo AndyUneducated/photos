@@ -24,7 +24,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve, sep } from 'node:path';
+import { createServer } from 'node:http';
+import { extname, join, relative, resolve, sep } from 'node:path';
 
 import exifr from 'exifr';
 
@@ -40,7 +41,7 @@ const PREVIEW_PORT = 4493;
 const exe = findBrowser();
 if (!exe) {
   console.log('skipped: no Chrome, Edge or Chromium found');
-  process.exit(0);
+  process.exit(77); // "skipped" to test-all.mjs, which must not count this as a pass
 }
 
 let failures = 0;
@@ -151,19 +152,69 @@ try {
   // Built the way CI builds it, from the sandbox studio's own gallery: its manifest, then its
   // photo files under dist/p. That way the downloads below hold files the studio really made.
   console.log('\nSite');
+  // A passcode this test knows, so the gate can be tried with a wrong one and the right one.
+  const PASSCODE = 'open-sesame';
+  const gateOp = await a.runOp('/api/settings', { passcode: PASSCODE, push: false });
+  check('the sandbox site has a passcode set', gateOp.state === 'done', JSON.stringify(gateOp.error || {}).slice(0, 200));
   const galleryDir = join(a.dir, 'gallery');
   const manifest = JSON.parse(await readFile(join(galleryDir, 'manifest.json'), 'utf8'));
   await runNode([ASTRO, 'build', '--silent'], { PHOTOS_MANIFEST: join(galleryDir, 'manifest.json') });
   await cp(join(galleryDir, 'albums'), join(ROOT, 'dist', 'p'), { recursive: true });
-  preview = spawn(process.execPath, [ASTRO, 'preview', '--port', String(PREVIEW_PORT)], { cwd: ROOT, stdio: 'ignore' });
+  preview = startPreview();
   const site = `http://localhost:${PREVIEW_PORT}/`;
   for (let i = 0; i < 60 && !(await fetch(site).then((r) => r.ok, () => false)); i++) await sleep(250);
 
+  // The gate, with nothing remembered: no photo may be fetched, reached or opened before the
+  // passcode, by mouse or by keyboard.
   await page.goto(site);
-  // The gate remembers an unlock as the passcode hash; skip typing it.
-  await page.eval(`localStorage.setItem('photos.unlock', ${JSON.stringify(manifest.site.passcodeHash || '')})`);
+  await page.waitFor(`document.getElementById('gate-form')`, 'the gate');
+  await sleep(400);
+  const photoRequests = `performance.getEntriesByType('resource').filter((e) => new URL(e.name).pathname.startsWith('/p/')).length`;
+  const locked = await page.eval(`({
+    cls: document.documentElement.classList.contains('is-locked'),
+    hidden: getComputedStyle(document.getElementById('main')).visibility,
+    focusable: (() => { const t = document.querySelector('a.tile'); t.focus(); return document.activeElement === t; })(),
+    withSrc: document.querySelectorAll('img.tile__img[src]').length,
+    requests: ${photoRequests},
+  })`);
+  check('the page starts locked', locked.cls && locked.hidden === 'hidden', JSON.stringify(locked));
+  check('a tile behind the gate cannot take keyboard focus', locked.focusable === false);
+  check('no thumbnail or photo is requested while locked', locked.withSrc === 0 && locked.requests === 0, JSON.stringify(locked));
+  await page.eval(`document.querySelector('a.tile').click(); document.getElementById('album-download')?.click()`);
+  await sleep(500);
+  check('clicking a tile or Download from a script opens nothing while locked',
+    await page.eval(`!document.querySelector('.pswp') && !document.querySelector('.dl-panel') && ${photoRequests} === 0`));
+  await page.shot('5-gate');
+
+  const submitPasscode = (value) => page.eval(
+    `document.getElementById('gate-input').value = ${JSON.stringify(value)}; document.getElementById('gate-form').requestSubmit()`,
+  );
+  await submitPasscode('not-the-passcode');
+  await page.waitFor(`document.getElementById('gate-error').textContent.includes('not right')`, 'wrong-passcode message');
+  check('a wrong passcode is refused and nothing loads',
+    await page.eval(`document.documentElement.classList.contains('is-locked') && ${photoRequests} === 0 && localStorage.getItem('photos.unlock') === null`));
+  check('the passcode never reaches the address bar', await page.eval(`!location.search.includes('passcode')`));
+
+  await submitPasscode(`  ${PASSCODE}\n`);
+  await page.waitFor(`document.querySelector('a.tile img.is-loaded')`, 'photo tiles after the passcode');
+  check('the right passcode (pasted with stray spaces) opens the gallery',
+    await page.eval(`!document.documentElement.classList.contains('is-locked') && getComputedStyle(document.getElementById('main')).visibility === 'visible'`));
+  check('the unlock is remembered as the hash, not the passcode',
+    (await page.eval(`localStorage.getItem('photos.unlock')`)) === manifest.site.passcodeHash);
+
+  // A mangled deep link must not leave the gate dead.
+  await page.eval(`localStorage.clear()`);
+  // (With a query, so it is a new page load and not just a change of #fragment.)
+  await page.goto(`${site}?from=link#p=%E0%A4%A`);
+  await page.waitFor(`document.getElementById('gate-form')`, 'the gate on a mangled link');
+  await sleep(300);
+  await submitPasscode(PASSCODE);
+  await page.waitFor(`document.querySelector('a.tile img.is-loaded')`, 'photo tiles after a mangled link');
+  check('a mangled #p= link still lets the passcode through', await page.eval(`!location.search.includes('passcode')`));
+
   await page.goto(site);
   await page.waitFor(`document.querySelector('a.tile img.is-loaded')`, 'photo tiles');
+  check('a returning visitor is not asked again', await page.eval(`document.documentElement.classList.contains('is-unlocked')`));
   await page.shot('6-site-header');
 
   // One album, as a ZIP (a desktop browser).
@@ -286,11 +337,8 @@ try {
   const sole = manifest.albums.find((x) => x.title === 'A4/MILC');
   const soleManifest = join(DOWNLOADS, 'single-album.json');
   await writeFile(soleManifest, JSON.stringify({ ...manifest, albums: [sole], photos: manifest.photos.filter((p) => p.albumId === sole.id) }));
-  preview.kill();
   await runNode([ASTRO, 'build', '--silent'], { PHOTOS_MANIFEST: soleManifest });
   await cp(join(galleryDir, 'albums'), join(ROOT, 'dist', 'p'), { recursive: true });
-  // Restarted: preview caches the file list, and the rebuild renamed the hashed scripts.
-  preview = spawn(process.execPath, [ASTRO, 'preview', '--port', String(PREVIEW_PORT)], { cwd: ROOT, stdio: 'ignore' });
   for (let i = 0; i < 60 && !(await fetch(site).then((r) => r.ok, () => false)); i++) await sleep(250);
   await page.goto(site);
   await page.waitFor(`document.querySelector('a.tile')`, 'photo tiles');
@@ -311,7 +359,7 @@ try {
   for (const m of sandbox.machines) if (m.log.trim()) console.log(`\n--- server ${m.name} log ---\n${m.log.trim()}`);
   if (browser) await browser.page.shot('error').catch(() => {});
 } finally {
-  preview?.kill();
+  await stopPreview(preview);
   await browser?.close();
   await sandbox.cleanup();
   await rm(DOWNLOADS, { recursive: true, force: true }).catch(() => {});
@@ -322,6 +370,33 @@ console.log(failures === 0 ? 'All passed.' : `${failures} failed.`);
 process.exit(failures === 0 ? 0 : 1);
 
 // ---------------------------------------------------------------- browser
+
+/**
+ * Serves dist/ as GitHub Pages would. Not `astro preview`: that runs its server in a child of its
+ * own which outlives the test and keeps the port, serving whatever is in dist/ to the next run.
+ * Files are read on every request, so a rebuild is picked up at once.
+ */
+function startPreview() {
+  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.avif': 'image/avif', '.svg': 'image/svg+xml', '.txt': 'text/plain' };
+  const dist = join(ROOT, 'dist');
+  const server = createServer(async (req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    const file = resolve(dist, `.${path.endsWith('/') ? `${path}index.html` : path}`);
+    const data = file.startsWith(dist + sep) ? await readFile(file).catch(() => null) : null;
+    if (!data) return res.writeHead(404).end('Not found');
+    res.writeHead(200, { 'Content-Type': types[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' }).end(data);
+  });
+  server.listen(PREVIEW_PORT, '127.0.0.1');
+  return server;
+}
+
+function stopPreview(server) {
+  return new Promise((done) => {
+    if (!server?.listening) return done();
+    server.closeAllConnections?.();
+    server.close(() => done());
+  });
+}
 
 function findBrowser() {
   const candidates = {
@@ -344,7 +419,10 @@ async function launchBrowser() {
   const profile = join(tmpdir(), `photos-ui-profile-${process.pid}`);
   const proc = spawn(exe, [
     '--headless=new', `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${profile}`,
-    '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,900', 'about:blank',
+    '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--window-size=1280,900',
+    // GitHub's Linux runners do not allow Chrome's own sandbox.
+    ...(process.env.CI ? ['--no-sandbox'] : []),
+    'about:blank',
   ], { stdio: 'ignore' });
 
   let target = null;
@@ -458,7 +536,10 @@ async function unzipList(zipPath, label) {
   await mkdir(out, { recursive: true });
   const r = process.platform === 'win32'
     ? spawnSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${out}'`], { encoding: 'utf8' })
-    : spawnSync('tar', ['-xf', zipPath, '-C', out], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'en_US.UTF-8' } });
+    // macOS's tar (bsdtar) reads ZIP; GNU tar on Linux does not, so unzip is used there.
+    : process.platform === 'darwin'
+      ? spawnSync('tar', ['-xf', zipPath, '-C', out], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'en_US.UTF-8' } })
+      : spawnSync('unzip', ['-q', '-o', zipPath, '-d', out], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`could not unpack ${zipPath}: ${r.stderr}`);
   const files = [];
   for (const entry of await readdir(out, { recursive: true, withFileTypes: true })) {

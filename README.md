@@ -233,18 +233,39 @@ git -C gallery reset --hard FETCH_HEAD
 | Path | What lives there |
 | --- | --- |
 | `start.cmd` / `start.command` | Double-click to launch on Windows / macOS; installs Node, git and deps if missing |
-| `config.json` | Title, budget, passcode hash, quality tiers |
+| `config.json` | Quality tiers and sizes; the title, budget and passcode hash a *new* gallery starts with (see below) |
 | `MANIFEST.md` | Data contract for `manifest.json` |
 | `studio/` | The local upload app — never deployed: `server.mjs` boots it, `routes/` holds the API by area, `lib/` the processing and git plumbing, `public/` the page (`app.js` wires up the modules in `public/js/`) |
 | `site/` | Astro static site; this is what ships |
 | `gallery/` | Photos + manifest, a worktree of the `gallery` branch |
 | `scripts/` | Setup (`bootstrap.*` install Node and git, `prepare.mjs` does the rest), the post-build collect step, and the tests |
 
-`npm test` runs every test that can run on the machine: the site build against the fixtures, the
-studio's publish flow, and a two-computer sandbox (a local bare repository standing in for GitHub)
-covering conflicts, rollbacks and crash recovery. With Chrome or Edge installed it also clicks
-through the conflict dialog, error display, album download and lightbox in a headless browser. The decoder tests
-also run when camera files are present in `samples/`. None of them touch the real gallery or push anywhere.
+`npm test` runs every test that can run on the machine: the site build against the fixtures, unit
+tests of the small pure pieces (formatting, ZIP writing, album paths, all eight EXIF orientations,
+how the site reads a manifest, the post-build collect step), the studio's publish flow, and a
+two-computer sandbox (a local bare repository standing in for GitHub) covering conflicts,
+rollbacks, crash recovery, a gallery folder deleted by hand and a passcode changed elsewhere. With
+Chrome or Edge installed it also goes through the passcode gate, the conflict dialog, error
+display, album download and lightbox in a headless browser. The decoder tests also run when camera
+files are present in `samples/`. A suite that cannot run is listed as skipped, never as passed.
+
+Every suite works in a throwaway copy of the studio in the temp folder. None of them reads or
+writes this checkout's gallery, `config.json` or staging area, and none pushes anywhere. GitHub
+runs the same `npm test` on every push to `main` (`.github/workflows/test.yml`).
+
+**Where the site settings live.** Once a gallery exists, its title, tagline, passcode hash and
+budget are the ones in the published `manifest.json`; **Manage → Site settings** changes them
+there (and keeps this computer's `config.json` in step). `config.json` only supplies them for a
+gallery that does not exist yet, so a second computer with an older `config.json` cannot put an
+old passcode back by publishing. Editing `config.json` by hand no longer changes a live site.
+
+**The studio only answers its own page.** It listens on `127.0.0.1`, and additionally refuses any
+request that was not addressed to it by that name or that another website's page sent, so a page
+open in the same browser cannot drive it. Start it twice and the second copy just opens the first.
+
+**Sample data never ships.** `npm run dev` shows the fixture albums when there is no gallery yet
+(`PHOTOS_FIXTURES=1` asks for them by name). A production build never does: with no gallery it is
+an empty site, and a gallery whose manifest cannot be read fails the build.
 
 Each module under `studio/lib/` opens with a header comment explaining what it is for and why it
 works the way it does. Those comments are the reference for decoding, colour handling,
@@ -262,10 +283,11 @@ thousand or so the page approaches 1 MB and would need pagination or lazy loadin
 | Symptom | Fix |
 | --- | --- |
 | Site did not update | Check the repository's Actions tab. A failure in `collect` usually means the 1 GB quota was exceeded |
+| "The gallery folder on this computer is missing or is not set up" | The `gallery/` folder was deleted or replaced. Reload the studio page; it rebuilds the folder from what this computer and GitHub hold |
 | Photo is sideways | Use the 90° / 180° / 270° buttons on the card; that one photo is reprocessed |
 | Deployment rejected, site too large | Delete old albums under **Manage**, then **Reclaim local disk** |
 | Out of memory while processing | Set `"concurrency": 1` in `config.json` |
-| Passcode change did not take effect | Save under **Manage → Site settings**; that publishes immediately. Family must enter the new passcode |
+| Passcode change did not take effect | Save under **Manage → Site settings**; that publishes immediately. Family must enter the new passcode. Editing `config.json` does not change a live site |
 | Publish stopped with "GitHub has changes this computer does not have" | Another machine published. See *Publishing from more than one machine* above |
 | "GitHub refused to let this computer push" | Sign in once from a terminal: `git push origin main` (on a Mac, `gh auth login && gh auth setup-git`) |
 | `bad interpreter: /bin/bash^M` on a Mac | The scripts lost their line endings in a copy; re-clone, or run `git checkout -- .` |

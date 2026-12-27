@@ -114,7 +114,10 @@ try {
   // (behind Expand-Archive) read the UTF-8 flag properly, so that is the fair test there.
   const unpack = process.platform === 'win32'
     ? spawnSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${out}'`], { encoding: 'utf8' })
-    : spawnSync('tar', ['-xf', zipPath, '-C', out], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'en_US.UTF-8' } });
+    // macOS's tar (bsdtar) reads ZIP; GNU tar on Linux does not, so unzip is used there.
+    : process.platform === 'darwin'
+      ? spawnSync('tar', ['-xf', zipPath, '-C', out], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'en_US.UTF-8' } })
+      : spawnSync('unzip', ['-q', '-o', zipPath, '-d', out], { encoding: 'utf8' });
   if (unpack.error) {
     console.log('  skip  unpacking (no unzip tool on this system)');
   } else {

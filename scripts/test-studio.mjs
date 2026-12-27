@@ -1,8 +1,9 @@
 /**
  * End-to-end test of the studio's publish flow: stage a file, process it, publish it, and verify
- * that the manifest, the AVIF files and the git commit all came out right. Cleans up after itself:
- * the gallery branch, its worktree and config.json are put back exactly as they were.
+ * that the manifest, the AVIF files and the git commit all came out right.
  *
+ * Runs in a throwaway copy of the studio (see createSandbox), never in this checkout: the real
+ * gallery, config.json and staging area are not read or written, and the last check proves it.
  * Everything here runs with push disabled; scripts/test-sync.mjs covers GitHub interaction.
  *
  *   node scripts/test-studio.mjs [path-to-photo]
@@ -10,13 +11,14 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { request } from 'node:http';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { syntheticPhoto } from './test-helpers.mjs';
+import { createSandbox, syntheticPhoto } from './test-helpers.mjs';
 
-const ROOT = resolve(import.meta.dirname, '..');
+const REPO = resolve(import.meta.dirname, '..');
 const PORT = 4479;
 const BASE = `http://127.0.0.1:${PORT}`;
 
@@ -30,7 +32,8 @@ if (!sample) {
   await writeFile(sample, await syntheticPhoto(Date.now() % 1e9));
 }
 
-const galleryHeadBefore = (await git(['rev-parse', 'refs/heads/gallery'])).trim();
+// What this checkout looks like before the test, to prove afterwards that nothing here changed.
+const repoBefore = await repoFingerprint();
 
 let failures = 0;
 function check(label, condition, detail = '') {
@@ -42,20 +45,17 @@ function check(label, condition, detail = '') {
   }
 }
 
-console.log(`Test file: ${sample}\nStarting the server…`);
+console.log(`Test file: ${sample}\nStarting the server in a sandbox…`);
 
-const server = spawn(process.execPath, ['studio/server.mjs'], {
-  cwd: ROOT,
-  env: { ...process.env, PORT: String(PORT), PHOTOS_NO_OPEN: '1' },
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
-
-let serverLog = '';
-server.stdout.on('data', (d) => { serverLog += d; });
-server.stderr.on('data', (d) => { serverLog += d; });
+const sandbox = await createSandbox('studio-test');
+let ROOT = sandbox.dir;
+let machine = null;
 
 try {
-  await waitForServer();
+  machine = await sandbox.machine('S', PORT, { fresh: true });
+  ROOT = machine.dir;
+  const setup = await post('/api/setup');
+  check('setup creates the gallery worktree', setup.git?.worktreeReady === true, JSON.stringify(setup.git));
 
   // ---------------------------------------------------------------- state
   const state = await get('/api/state');
@@ -107,6 +107,14 @@ try {
     maxItem.photo?.bytes > item.photo.bytes * 1.4,
     `standard ${item.photo.bytes} B vs max ${maxItem.photo?.bytes} B`,
   );
+  // The rotate button re-encodes one photo; it has to stay at the tier the batch was made at.
+  const rotated = await post('/api/rotate', { fileId: staged2.fileId, degrees: 90 });
+  const metaAfter = JSON.parse(await readFile(join(ROOT, 'studio', '.state', 'staging', staged2.fileId, 'meta.json'), 'utf8'));
+  check('rotating keeps the quality tier on record', metaAfter.quality === 'max', String(metaAfter.quality));
+  check('a rotated max-tier photo is still max-tier in size', rotated.photo?.bytes > item.photo.bytes * 1.4,
+    `standard ${item.photo.bytes} B vs rotated max ${rotated.photo?.bytes} B`);
+  check('rotating by 90° swaps width and height', rotated.photo?.w === maxItem.photo.h && rotated.photo?.h === maxItem.photo.w,
+    `${rotated.photo?.w}×${rotated.photo?.h} from ${maxItem.photo.w}×${maxItem.photo.h}`);
   await fetch(`${BASE}/api/stage/${staged2.fileId}`, { method: 'DELETE' });
 
   // ---------------------------------------------------------------- publish
@@ -178,6 +186,30 @@ try {
     JSON.stringify(badBody).slice(0, 200),
   );
 
+  // ---------------------------------------------------------------- who may call, and with what
+  // Any web page can send requests to 127.0.0.1. Only the studio's own page may change anything.
+  const crossSite = await fetch(`${BASE}/api/stage/clear`, { method: 'POST', headers: { Origin: 'https://evil.example' } });
+  check('a POST from another site is refused', crossSite.status === 403, String(crossSite.status));
+  const fetchSite = await fetch(`${BASE}/api/sync`, { method: 'POST', headers: { 'Sec-Fetch-Site': 'cross-site' } });
+  check('a POST the browser marks as cross-site is refused', fetchSite.status === 403, String(fetchSite.status));
+  check('a request addressed to another host name is refused (DNS rebinding)', (await statusWithHost('/api/state', `evil.example:${PORT}`)) === 403);
+  check('the same request addressed to the studio is answered', (await statusWithHost('/api/state', `127.0.0.1:${PORT}`)) === 200);
+  const sameSite = await fetch(`${BASE}/api/setup`, { method: 'POST', headers: { Origin: BASE, 'Sec-Fetch-Site': 'same-origin' } });
+  check('the studio’s own page can still POST', sameSite.status === 200, String(sameSite.status));
+
+  for (const bad of ['../..', '', '.', `${albumId}/..`]) {
+    const attempt = await runOp('/api/albums/delete', { ids: [bad], push: false });
+    check(`deleting album id ${JSON.stringify(bad)} is refused`, attempt.state === 'failed', attempt.state);
+  }
+  check('and nothing was deleted: the album, the gallery and the project are all still there',
+    (await exists(webPath)) && (await exists(join(ROOT, 'gallery', 'manifest.json'))) && (await exists(join(ROOT, 'config.json'))) && (await exists(join(ROOT, 'studio', 'server.mjs'))));
+  const badDate = await fetch(`${BASE}/api/publish`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileIds: ['00000000-0000-0000-0000-000000000000'], title: 'x', date: '../../../escape' }),
+  });
+  check('an album date that is really a path is refused', badDate.status === 400 && (await badDate.json()).code === 'bad-date', String(badDate.status));
+
   // ---------------------------------------------------------------- delete
   const deleted = (await runOp('/api/albums/delete', { ids: [albumId], push: false })).result || {};
   check('album deleted', deleted.removed === 1, JSON.stringify(deleted).slice(0, 200));
@@ -215,16 +247,13 @@ try {
   console.log(`\nThe test threw an exception: ${err.message}`);
   console.log(err.stack);
 } finally {
-  server.kill();
-  // Every commit above was local-only; put the branch back so the test leaves no trace for the
-  // next real publish to push.
-  await git(['-C', 'gallery', 'reset', '--hard', '--quiet', galleryHeadBefore]);
-  await git(['-C', 'gallery', 'clean', '-fd', '--quiet']);
+  await sandbox.cleanup();
 }
 
-const headAfter = (await git(['rev-parse', 'refs/heads/gallery'])).trim();
-check('gallery branch restored after the test', headAfter === galleryHeadBefore, `${headAfter} vs ${galleryHeadBefore}`);
+const repoAfter = await repoFingerprint();
+check('this checkout was not touched by the test', repoAfter === repoBefore, `${repoBefore}\n   vs\n${repoAfter}`);
 
+const serverLog = machine?.log || '';
 if (serverLog.includes('Error') || serverLog.includes('error')) {
   console.log(`\n--- server log ---\n${serverLog.trim()}`);
 }
@@ -238,17 +267,16 @@ function basename(p) {
   return p.split(/[\\/]/).pop();
 }
 
-async function waitForServer() {
-  for (let i = 0; i < 60; i++) {
-    try {
-      const res = await fetch(`${BASE}/api/state`);
-      if (res.ok) return;
-    } catch {
-      // not up yet
-    }
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error(`The server never came up. Log:\n${serverLog}`);
+/** fetch() will not send a made-up Host header, so this one goes through node:http. */
+function statusWithHost(path, host) {
+  return new Promise((done, reject) => {
+    const req = request({ host: '127.0.0.1', port: PORT, path, headers: { Host: host } }, (res) => {
+      res.resume();
+      done(res.statusCode);
+    });
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 async function waitForJob(jobId) {
@@ -311,4 +339,22 @@ function git(args) {
     child.on('close', () => resolvePromise(out));
     child.on('error', reject);
   });
+}
+
+/** The real checkout's branch tips, index and working tree in one string (gallery/ included when it is a worktree). */
+async function repoFingerprint() {
+  const at = (args) => new Promise((done) => {
+    const child = spawn('git', args, { cwd: REPO });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('close', () => done(out.trim()));
+    child.on('error', () => done('git failed'));
+  });
+  return [
+    await at(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads']),
+    await at(['status', '--porcelain']),
+    await at(['-C', 'gallery', 'status', '--porcelain']),
+    await at(['hash-object', 'config.json']),
+  ].join('\n');
 }

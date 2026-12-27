@@ -23,6 +23,9 @@ const checks = [
   ['http status 200', status === 200, status],
   ['robots meta', /name="robots" content="noindex, nofollow"/.test(html)],
   ['gate overlay', /id="gate"/.test(html) && /id="gate-form"/.test(html)],
+  // Locked as rendered, so a browser without JavaScript does not get an open page of photo links.
+  ['page is locked as rendered', /<html[^>]*class="[^"]*\bis-locked\b/.test(html)],
+  ['the gate form cannot submit the passcode into the URL', /id="gate-form"[^>]*onsubmit="return false"/.test(html)],
   ['gate hash attr', /data-hash="[0-9a-f]{64}"/.test(html)],
   ['header title', /brand__title/.test(html)],
   ['album chips', count(/class="chip[^"]*"/g) >= 4, count(/class="chip[^"]*"/g)],
@@ -63,8 +66,13 @@ function metaIslandChecks() {
   const phone = exifLines.find((s) => s.startsWith('iPhone'));
   const zoom = exifLines.find((s) => s.includes('FE 24-70mm'));
 
+  // The fixture has one album that shows where its photos were taken and two that do not, and
+  // only the first album's photos carry coordinates: exactly those may link to a map.
+  const located = Object.values(parsed).filter((e) => e.loc || e.locUrl).length;
+
   return [
     ['meta island parses as JSON', true, `${Object.keys(parsed).length} photos`],
+    ['map links only on the photos that have a location', located === 3, located],
     ['no raw </script> in island', !/<\/script/i.test(island[1])],
     ['hostile caption survived as text', captions.some((c) => c.includes('</script>'))],
     ['phone exif states aperture once', Boolean(phone) && (phone.match(/f\//g) || []).length === 1, phone],

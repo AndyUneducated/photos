@@ -12,10 +12,11 @@
  *   node scripts/test-sync.mjs
  */
 
-import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { createSandbox } from './test-helpers.mjs';
+import { createSandbox, run } from './test-helpers.mjs';
 
 let failures = 0;
 function check(label, condition, detail = '') {
@@ -152,6 +153,80 @@ try {
   check('B: gallery is clean after recovery', !(await b.dirty()));
   check('B: branch unchanged after recovery', (await b.head()) === headBeforeCrash);
   check('B: recovery is only reported once', (await b.get('/api/state')).recovery === null);
+
+  console.log('\nA passcode changed on one computer is not put back by another');
+  // B's config.json still holds the old passcode hash; only the published manifest has the new one.
+  const newHash = createHash('sha256').update('new-family-passcode', 'utf8').digest('hex');
+  op = await a.runOp('/api/settings', { passcode: 'new-family-passcode' });
+  check('A: passcode change published', op.state === 'done' && op.result.git.pushed, summary(op));
+  check('GitHub has the new passcode', (await remoteManifest()).site.passcodeHash === newHash);
+  const staleConfig = JSON.parse(await readFile(join(b.dir, 'config.json'), 'utf8'));
+  check('B: its own config.json is indeed out of date', staleConfig.passcodeHash !== newHash);
+  op = await b.publish('B7');
+  check('B: publish B7 pushed', op.state === 'done' && op.result.git.pushed, summary(op));
+  check('GitHub still has the new passcode after B published', (await remoteManifest()).site.passcodeHash === newHash, (await remoteManifest()).site.passcodeHash);
+  op = await b.runOp('/api/settings', { siteTitle: 'Renamed by B' });
+  const afterTitle = await remoteManifest();
+  check('B: changing only the title keeps the new passcode too', op.state === 'done' && afterTitle.site.title === 'Renamed by B' && afterTitle.site.passcodeHash === newHash,
+    `${summary(op)} ${afterTitle.site.title} ${afterTitle.site.passcodeHash}`);
+  check('B: the form now shows the published settings', (await b.get('/api/state')).config.siteTitle === 'Renamed by B');
+
+  console.log('\nA cleanup that fails after the upload does not undo the upload');
+  // Staging that cannot be emptied (a file held open, on Windows) makes the last step throw after
+  // GitHub already has the album. Rolling back then would take the album off the site at the next sync.
+  const b8 = await b.stage('B8');
+  const stagingDir = join(b.dir, 'studio', '.state', 'staging');
+  let lockedDown = false;
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    await chmod(stagingDir, 0o555);
+    lockedDown = true;
+  }
+  try {
+    op = await b.publishStaged(b8, 'B8');
+  } finally {
+    if (lockedDown) await chmod(stagingDir, 0o755);
+  }
+  check('B: publish B8 is reported as done', op.state === 'done' && op.result.git.pushed, summary(op));
+  if (lockedDown) check('B: the failed cleanup is mentioned, not hidden', /tidying up/.test(op.result.note || ''), JSON.stringify(op.result.note));
+  check('GitHub has B8', (await remoteTitles()).includes('B8'));
+  check('B: local gallery still has B8', (await b.localTitles()).includes('B8'));
+  op = await b.runOp('/api/sync', {});
+  check('GitHub still has B8 after the next sync', op.state === 'done' && (await remoteTitles()).includes('B8'), summary(op));
+
+  console.log('\nA gallery folder deleted by hand is noticed, not published as an empty gallery');
+  const titlesBefore = await remoteTitles();
+  const treeBefore = await remoteTree();
+  const mainBefore = await run('git', ['rev-parse', 'HEAD'], a.dir);
+  const mainStatusBefore = await run('git', ['status', '--porcelain'], a.dir);
+  const localBefore = (await a.localTitles()).length;
+  await a.stop();
+  await rm(join(a.dir, 'gallery'), { recursive: true, force: true });
+  await a.start();
+  let st2 = await a.get('/api/state');
+  check('A: the studio sees that the folder is gone', st2.git.worktreeReady === false, JSON.stringify(st2.git));
+  const a9 = await a.stage('A9');
+  op = await a.publishStaged(a9, 'A9');
+  check('A: publishing without the folder is refused', op.state === 'failed' && op.error?.code === 'no-worktree', summary(op));
+  check('GitHub is exactly as it was', (await remoteTree()) === treeBefore && sameSet(await remoteTitles(), titlesBefore));
+  check('A: the code branch was not touched', (await run('git', ['rev-parse', 'HEAD'], a.dir)) === mainBefore && (await run('git', ['status', '--porcelain'], a.dir)) === mainStatusBefore);
+  check('A: A9 is still waiting in the studio', await a.isStaged(a9));
+  await a.post('/api/setup');
+  st2 = await a.get('/api/state');
+  check('A: setup brings the folder back with every album it had', st2.git.worktreeReady === true && st2.albums.length === localBefore, `${st2.albums.length} vs ${localBefore}`);
+  op = await a.publishStaged(a9, 'A9');
+  check('A: publishing works again', op.state === 'done' && op.result.git.pushed, summary(op));
+  check('GitHub has everything from before plus A9', sameSet(await remoteTitles(), [...titlesBefore, 'A9']), (await remoteTitles()).join(','));
+
+  console.log('\nA second copy of the studio does not disturb the first');
+  await writeFile(join(a.dir, 'studio', '.state', 'journal.json'), JSON.stringify({
+    opId: 'live', kind: 'publish', title: 'Publishing “In progress”', startedAt: Date.now(), head: await a.head(),
+  }));
+  const second = await run(process.execPath, ['studio/server.mjs'], a.dir, { PORT: new URL(a.base).port, PHOTOS_NO_OPEN: '1' })
+    .then((out) => ({ ok: true, out }), (err) => ({ ok: false, out: err.message }));
+  check('it says the studio is already running and leaves', second.ok && /already running/.test(second.out), second.out.slice(0, 200));
+  const journalLeft = await readFile(join(a.dir, 'studio', '.state', 'journal.json'), 'utf8').catch(() => null);
+  check('it did not "recover" the operation the first copy is running', journalLeft !== null);
+  await rm(join(a.dir, 'studio', '.state', 'journal.json'), { force: true });
 } catch (err) {
   failures++;
   console.log(`\nThe test threw an exception: ${err.message}`);
@@ -165,6 +240,10 @@ console.log(failures === 0 ? '\nAll passed.' : `\n${failures} failed.`);
 process.exit(failures === 0 ? 0 : 1);
 
 // ---------------------------------------------------------------- helpers
+
+async function remoteManifest() {
+  return JSON.parse(await run('git', ['--git-dir', join(sandbox.dir, 'github.git'), 'show', 'refs/heads/gallery:manifest.json'], sandbox.dir));
+}
 
 function sameSet(actual, expected) {
   return actual.length === expected.length && expected.every((x) => actual.includes(x));

@@ -1,0 +1,31 @@
+name: Tests
+
+# The same `npm test` as on a developer's machine, on every change to the code. Not part of the
+# deploy workflow on purpose: publishing photos pushes the `gallery` branch, and that must not
+# wait for, or be blocked by, a browser test.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # The decoder suites need camera files that are not in the repository and report themselves
+      # as skipped; everything else, the headless-browser suite included, runs here.
+      - run: npm test

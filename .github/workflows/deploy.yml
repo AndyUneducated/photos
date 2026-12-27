@@ -24,22 +24,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out site code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         # Explicit: this workflow also runs from a push to `gallery`, and that branch holds only
         # photos. Without a ref, checkout would grab the triggering ref and there would be no
         # package.json to build.
         with:
           ref: main
 
+      # A brand-new repository has no gallery branch, and its site is an empty gallery. Any other
+      # reason for not getting the photos (a network error, say) must stop the deploy: going on
+      # would publish an empty site over the real one.
+      - name: Is there a gallery yet?
+        id: gallery
+        run: |
+          set +e
+          git ls-remote --exit-code --heads origin gallery > /dev/null
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ]; then echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif [ "$code" -eq 2 ]; then echo "exists=false" >> "$GITHUB_OUTPUT"
+          else exit "$code"
+          fi
+
       - name: Check out photos
-        uses: actions/checkout@v4
-        # Absent on a brand-new repository; the build falls back to an empty gallery.
-        continue-on-error: true
+        if: steps.gallery.outputs.exists == 'true'
+        uses: actions/checkout@v7
         with:
           ref: gallery
           path: gallery
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -48,9 +62,9 @@ jobs:
 
       - run: npm run build
 
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist
 
@@ -62,4 +76,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
