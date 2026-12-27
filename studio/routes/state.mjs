@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 import express from 'express';
 
-import { ROOT, budgetReport, loadConfig, loadManifest, saveManifest } from '../lib/gallery.mjs';
+import { ROOT, applySiteSettings, budgetReport, loadConfig, loadManifest, saveManifest } from '../lib/gallery.mjs';
 import { StudioError, describeError } from '../lib/errors.mjs';
 import { ensureGalleryWorktree, status as gitStatus } from '../lib/git.mjs';
 import { activeOperation, galleryTransaction, getOperation, startOperation, transactionSteps } from '../lib/operations.mjs';
@@ -39,7 +39,7 @@ router.get('/api/state', asyncRoute(async (_req, res) => {
   const git = await gitStatus();
 
   res.json({
-    config: publicConfig(config),
+    config: publicConfig(config, manifest),
     git,
     concurrency: config.concurrency || defaultConcurrency(),
     budget: budgetReport(manifest),
@@ -83,12 +83,17 @@ router.post('/api/settings', asyncRoute(async (req, res) => {
       journal: { configBefore },
       onRollback: () => writeFile(CONFIG_PATH, configBefore, 'utf8'),
       apply: async (op) => {
-        const config = await loadConfig();
+        // Loaded inside the transaction: after a pull, this is what GitHub holds. Only the fields
+        // the form sent are changed, so a computer whose config.json is out of date cannot put an
+        // old passcode back by saving a new title.
+        const manifest = await loadManifest(await loadConfig());
+        const changes = {};
+        let config;
         await op.step('settings', async () => {
-          if (typeof siteTitle === 'string' && siteTitle.trim()) config.siteTitle = siteTitle.trim();
-          if (typeof siteTagline === 'string') config.siteTagline = siteTagline.trim();
+          if (typeof siteTitle === 'string' && siteTitle.trim()) changes.siteTitle = siteTitle.trim();
+          if (typeof siteTagline === 'string') changes.siteTagline = siteTagline.trim();
           if (typeof budgetMB === 'number' && budgetMB > 0) {
-            config.budgetBytes = Math.round(budgetMB * 1024 * 1024);
+            changes.budgetBytes = Math.round(budgetMB * 1024 * 1024);
           }
           // Hashing here rather than in the browser means the plaintext passcode is never written
           // to config.json, which is a tracked file that ends up in a public repository.
@@ -96,16 +101,16 @@ router.post('/api/settings', asyncRoute(async (req, res) => {
           // a stray trailing space here would make it impossible to ever enter.
           if (typeof passcode === 'string') {
             const cleaned = passcode.trim();
-            config.passcodeHash = cleaned
+            changes.passcodeHash = cleaned
               ? createHash('sha256').update(cleaned, 'utf8').digest('hex')
               : '';
           }
 
+          config = applySiteSettings(manifest, await loadConfig(), changes);
           await writeFile(CONFIG_PATH, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-          // Re-stamp the manifest so the site picks up the new title/passcode.
-          await saveManifest(await loadManifest(config));
+          await saveManifest(manifest);
         });
-        return { config: publicConfig(config) };
+        return { config: publicConfig(config, manifest) };
       },
     }),
   );
@@ -125,13 +130,14 @@ router.post('/api/sync', asyncRoute(async (req, res) => {
   accepted(res, op);
 }));
 
-function publicConfig(config) {
+/** What the settings form shows: the published values, which is what a save will start from. */
+function publicConfig(config, manifest) {
   return {
-    siteTitle: config.siteTitle,
-    siteTagline: config.siteTagline,
+    siteTitle: manifest.site.title,
+    siteTagline: manifest.site.tagline,
     domain: config.domain,
-    budgetBytes: config.budgetBytes,
-    hasPasscode: Boolean(config.passcodeHash),
+    budgetBytes: manifest.budgetBytes,
+    hasPasscode: Boolean(manifest.site.passcodeHash),
     webMaxEdge: config.webMaxEdge,
     thumbMaxEdge: config.thumbMaxEdge,
   };

@@ -73,7 +73,8 @@ function restoreSession(data) {
       photo: meta.photo,
       progress: 1,
     });
-    if (ready) state.selected.add(meta.fileId);
+    // Unprocessed ones too: once processed they should be ticked like any newly added photo.
+    state.selected.add(meta.fileId);
     restored++;
   }
   if (restored) {

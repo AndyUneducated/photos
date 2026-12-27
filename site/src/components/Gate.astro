@@ -22,7 +22,8 @@ const { title, tagline, passcodeHash } = Astro.props;
     <h1 class="gate__title" id="gate-title">{title}</h1>
     {tagline && <p class="gate__tagline">{tagline}</p>}
 
-    <form class="gate__form" id="gate-form" novalidate>
+    {/* onsubmit: if the script never wires the form up, Enter must not send the passcode off in the URL. */}
+    <form class="gate__form" id="gate-form" novalidate onsubmit="return false">
       <input
         class="gate__input"
         id="gate-input"

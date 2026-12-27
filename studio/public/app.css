@@ -115,6 +115,10 @@ main { max-width: 1160px; margin: 0 auto; padding: 24px 20px 80px; display: grid
 
 .panel-head { margin-bottom: 18px; }
 
+/* Several elements shown and hidden with the `hidden` attribute also set `display`, which would
+   win over the browser's own rule for it. */
+[hidden] { display: none !important; }
+
 .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 18px; }
 
 /* ----------------------------------------------------------------- toasts */

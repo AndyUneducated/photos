@@ -2,9 +2,12 @@
  * Build-time loader for gallery/manifest.json (see MANIFEST.md).
  *
  * Resolution order:
- *   1. gallery/manifest.json      real data written by the studio uploader
- *   2. site/fixtures/manifest.json  dev fixture
- *   3. hardcoded empty manifest   so the build never crashes
+ *   1. gallery/manifest.json        real data written by the studio uploader
+ *   2. site/fixtures/manifest.json  dev fixture: `astro dev` only, or when asked for by name
+ *   3. hardcoded empty manifest     a new site with no gallery yet
+ *
+ * A gallery manifest that exists but cannot be parsed fails the build: falling through to the
+ * next source would put the fixture, or an empty site, on top of the real one.
  *
  * Everything here runs in Node at build time only. The returned object is
  * normalised so that templates never have to null-check the contract.
@@ -39,14 +42,18 @@ const ROOT = findRoot();
 const GALLERY_MANIFEST = path.join(ROOT, 'gallery', 'manifest.json');
 const FIXTURE_MANIFEST = path.join(ROOT, 'site', 'fixtures', 'manifest.json');
 
-// Real data always wins, so fixtures can never leak onto the live site. Once the gallery exists
-// but is empty, `PHOTOS_FIXTURES=1` is the way to get the fixture data back for local design work.
+// Real data always wins, and a production build never falls back to the fixture: a deploy whose
+// gallery checkout went missing must come out empty, not as "Anning Photos" with sample albums
+// behind the sample passcode. `astro dev` without a gallery still shows the fixture, and
+// `PHOTOS_FIXTURES=1` asks for it by name (for design work once a real gallery exists).
 // `PHOTOS_MANIFEST=<path>` builds from an arbitrary manifest; the tests use it.
 const SOURCES = process.env.PHOTOS_MANIFEST
   ? [path.resolve(process.env.PHOTOS_MANIFEST)]
   : process.env.PHOTOS_FIXTURES === '1'
     ? [FIXTURE_MANIFEST, GALLERY_MANIFEST]
-    : [GALLERY_MANIFEST, FIXTURE_MANIFEST];
+    : import.meta.env?.DEV
+      ? [GALLERY_MANIFEST, FIXTURE_MANIFEST]
+      : [GALLERY_MANIFEST];
 
 const EMPTY = {
   version: 1,
@@ -57,6 +64,8 @@ const EMPTY = {
   albums: [],
   photos: [],
 };
+
+const LQIP = /^data:image\/(?:webp|avif|jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 
 function str(v, fallback = '') {
   return typeof v === 'string' ? v : fallback;
@@ -71,31 +80,39 @@ export function assetUrl(p) {
   return '/' + String(p || '').replace(/^\/+/, '');
 }
 
-function normalizePhoto(raw) {
+function normalizePhoto(raw, locationAlbums) {
   if (!raw || typeof raw !== 'object') return null;
   const id = str(raw.id);
   const web = str(raw.web);
   const thumb = str(raw.thumb);
   if (!id || !web || !thumb) return null;
 
-  // Every exif field is individually optional; keep only the ones actually present.
+  // Every exif field is individually optional; keep only the ones actually present, as the type
+  // the templates expect (a number written as "2.8" still counts, an object never does).
   const exifIn = raw.exif && typeof raw.exif === 'object' ? raw.exif : {};
   const exif = {};
-  for (const key of ['make', 'model', 'lens', 'fNumber', 'exposure', 'iso', 'focal']) {
+  for (const key of ['make', 'model', 'lens', 'exposure']) {
     const v = exifIn[key];
-    if (v === null || v === undefined || v === '') continue;
-    exif[key] = v;
+    if (typeof v === 'string' && v.trim()) exif[key] = v.trim();
+    else if (typeof v === 'number' && Number.isFinite(v)) exif[key] = String(v);
+  }
+  for (const key of ['fNumber', 'iso', 'focal']) {
+    const v = typeof exifIn[key] === 'string' && exifIn[key].trim() ? Number(exifIn[key]) : exifIn[key];
+    if (typeof v === 'number' && Number.isFinite(v)) exif[key] = v;
   }
 
-  // location only exists when the album opted in, and only counts with real coords.
+  // location only exists when the album opted in, and only counts with real coords. The opt-in is
+  // checked again here: a manifest merged or edited by hand must not put coordinates on the site
+  // for an album that never asked for them.
   let location = null;
   const loc = raw.location;
-  if (loc && typeof loc === 'object' && Number.isFinite(loc.lat) && Number.isFinite(loc.lon)) {
+  if (locationAlbums.has(str(raw.albumId)) && loc && typeof loc === 'object' && Number.isFinite(loc.lat) && Number.isFinite(loc.lon)) {
     location = { lat: loc.lat, lon: loc.lon, label: str(loc.label) };
   }
 
-  const w = num(raw.w, 0);
-  const h = num(raw.h, 0);
+  // The lightbox lays a slide out from these; 0 would give a blank one.
+  const w = num(raw.w, 0) || num(raw.tw, 0) || 1;
+  const h = num(raw.h, 0) || num(raw.th, 0) || 1;
 
   return {
     id,
@@ -108,7 +125,9 @@ function normalizePhoto(raw) {
     // (a 0x0 <img> would reintroduce layout shift).
     tw: num(raw.tw, 0) || w || 1,
     th: num(raw.th, 0) || h || 1,
-    lqip: str(raw.lqip),
+    // Goes into a style attribute as url('…'): inline image data only, so it can neither fetch
+    // anything before the gate nor break out of the quotes.
+    lqip: LQIP.test(str(raw.lqip)) ? raw.lqip : '',
     bytes: num(raw.bytes, 0),
     takenAt: str(raw.takenAt),
     caption: str(raw.caption),
@@ -121,8 +140,13 @@ function normalize(data, source) {
   const base = data && typeof data === 'object' ? data : {};
   const siteIn = base.site && typeof base.site === 'object' ? base.site : {};
 
+  const locationAlbums = new Set(
+    (Array.isArray(base.albums) ? base.albums : [])
+      .filter((a) => a && typeof a === 'object' && a.showLocation === true)
+      .map((a) => str(a.id)),
+  );
   const photos = Array.isArray(base.photos)
-    ? base.photos.map(normalizePhoto).filter(Boolean)
+    ? base.photos.map((p) => normalizePhoto(p, locationAlbums)).filter(Boolean)
     : [];
 
   const counts = new Map();
@@ -176,7 +200,7 @@ export function loadManifest() {
       cached = normalize(JSON.parse(text), path.relative(ROOT, file).replaceAll('\\', '/'));
       return cached;
     } catch (err) {
-      console.warn(`[manifest] ${file} is not valid JSON, skipping: ${err.message}`);
+      throw new Error(`[manifest] ${file} is not valid JSON (${err.message}). Refusing to build the site from anything else.`);
     }
   }
 

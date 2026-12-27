@@ -47,6 +47,7 @@ export function createGate(onUnlock) {
   // No passcode configured, or already unlocked in this browser.
   if (!gate || !expected || readStored() === expected) {
     if (gate) gate.classList.add('is-gone');
+    root.classList.remove('is-locked');
     root.classList.add('is-unlocked');
     release();
     return;

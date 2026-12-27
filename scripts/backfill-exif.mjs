@@ -12,6 +12,8 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import sharp from 'sharp';
+
 import { addExif, buildExif, hasExif } from '../studio/lib/avif-exif.mjs';
 import { runGalleryScript } from './gallery-script.mjs';
 
@@ -27,6 +29,12 @@ await runGalleryScript({
     const tiff = buildExif({ takenAt: photo.takenAt, exif: photo.exif, width: photo.w, height: photo.h });
     if (!tiff) return false;
     const after = addExif(before, tiff);
+    // The originals are long gone, so a rewritten file is only kept if it still opens as the same
+    // picture. A throw here rolls the whole run back.
+    const meta = await sharp(after).metadata();
+    if (meta.width !== photo.w || meta.height !== photo.h) {
+      throw new Error(`${photo.id}: the rewritten file no longer reads as ${photo.w}×${photo.h}`);
+    }
     await writeFile(file, after);
     photo.bytes += after.length - before.length;
     return true;

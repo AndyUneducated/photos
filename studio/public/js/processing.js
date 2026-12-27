@@ -54,9 +54,11 @@ function processSteps(job) {
 
 function pollJob() {
   clearInterval(state.polling);
+  let misses = 0;
   state.polling = setInterval(async () => {
     try {
       const job = await api(`/api/process/${state.jobId}`);
+      misses = 0;
       applyJob(job);
       if (job.state !== 'running') {
         clearInterval(state.polling);
@@ -80,6 +82,9 @@ function pollJob() {
         }
       }
     } catch (err) {
+      // One answer lost (the machine was busy encoding) is not the end of the run. A 404 is: the
+      // studio was restarted and no longer has it.
+      if (err?.status !== 404 && ++misses < 6) return;
       clearInterval(state.polling);
       state.polling = null;
       (state.processToast || toast('', 'error')).fail('Lost track of the processing progress', err);

@@ -88,6 +88,7 @@ async function runJob(job, config) {
     opts: pipelineOptions(config, { quality: job.quality }),
     concurrency: config.concurrency || defaultConcurrency(),
     isCancelled: () => job.cancelled,
+    keepResults: false,
     onEvent: (event) => {
       const item = byId.get(event.taskId);
       if (!item) return;
@@ -173,9 +174,12 @@ async function persistResult(item, result) {
     sourceBytes: result.sourceBytes,
   };
 
+  // `quality` is carried over: the rotate button re-encodes from meta.json, and without it a photo
+  // processed at Max would come back at Standard.
+  const previous = await readFile(join(dir, 'meta.json'), 'utf8').then(JSON.parse).catch(() => ({}));
   await writeFile(
     join(dir, 'meta.json'),
-    JSON.stringify({ fileId: item.fileId, name: item.name, state: 'ready', photo }, null, 2),
+    JSON.stringify({ fileId: item.fileId, name: item.name, state: 'ready', quality: previous.quality, photo }, null, 2),
   );
   return photo;
 }

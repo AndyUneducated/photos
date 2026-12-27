@@ -10,7 +10,7 @@ const { title, passcodeHash } = Astro.props;
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" class={passcodeHash ? 'is-locked' : undefined}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -26,7 +26,9 @@ const { title, passcodeHash } = Astro.props;
     />
 
     {/* Render-blocking and tiny: decides before first paint whether the gate is
-        up, otherwise a returning visitor sees the overlay flash. */}
+        up, otherwise a returning visitor sees the overlay flash. The page is
+        rendered locked, so without this script (or without JavaScript at all)
+        it stays locked rather than open. */}
     <script is:inline define:vars={{ passcodeHash }}>
       try {
         var cls = document.documentElement.classList;
@@ -37,9 +39,14 @@ const { title, passcodeHash } = Astro.props;
         } catch (err) {
           /* localStorage can throw in locked-down privacy modes */
         }
-        cls.add(unlocked ? 'is-unlocked' : 'is-locked');
+        if (unlocked) {
+          cls.remove('is-locked');
+          cls.add('is-unlocked');
+        } else {
+          cls.add('is-locked');
+        }
       } catch (err) {
-        document.documentElement.classList.add('js', 'is-unlocked');
+        /* stay as rendered: locked when a passcode is set, and main.js takes it from there */
       }
     </script>
   </head>

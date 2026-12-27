@@ -57,8 +57,10 @@ export async function reverseGeocode(lat, lon, { language = 'en' } = {}) {
 
   const url = new URL(ENDPOINT);
   url.searchParams.set('format', 'jsonv2');
-  url.searchParams.set('lat', String(lat));
-  url.searchParams.set('lon', String(lon));
+  // Rounded like the cache key (about 100 m): the label is a district, and the lookup service has
+  // no need to learn the exact spot.
+  url.searchParams.set('lat', lat.toFixed(3));
+  url.searchParams.set('lon', lon.toFixed(3));
   url.searchParams.set('zoom', '14');
   url.searchParams.set('accept-language', language);
 
@@ -68,9 +70,11 @@ export async function reverseGeocode(lat, lon, { language = 'en' } = {}) {
       headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (res.ok) label = labelFrom(await res.json());
+    // Rate-limited or refused: not an answer, so nothing is cached and a later run asks again.
+    if (!res.ok) return null;
+    label = labelFrom(await res.json());
   } catch {
-    // Offline, rate-limited or timed out: fall through and cache nothing so a later run retries.
+    // Offline or timed out: likewise cache nothing.
     return null;
   }
 

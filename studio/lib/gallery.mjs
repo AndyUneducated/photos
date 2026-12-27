@@ -6,7 +6,9 @@
  */
 
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
+
+import { StudioError } from './errors.mjs';
 
 export const ROOT = resolve(import.meta.dirname, '../..');
 export const GALLERY_DIR = join(ROOT, 'gallery');
@@ -43,15 +45,43 @@ export async function loadManifest(config) {
     if (manifest.version !== MANIFEST_VERSION) {
       throw new Error(`manifest.json is version ${manifest.version}, but this build of the tool only understands ${MANIFEST_VERSION}`);
     }
-    // Site-level settings live in config.json and are re-stamped on every write, so that editing
-    // config.json is enough to change the title or passcode.
-    manifest.site = emptyManifest(config).site;
-    manifest.budgetBytes = config.budgetBytes;
+    // The published manifest is where the title, passcode and budget live once a gallery exists;
+    // config.json only seeds a new one. Re-stamping from config.json here used to let a second
+    // computer (whose config.json still held the old passcode) quietly put that passcode back on
+    // its next publish. Site settings change through `applySiteSettings` alone.
+    const seed = emptyManifest(config);
+    const site = manifest.site && typeof manifest.site === 'object' ? manifest.site : {};
+    manifest.site = {
+      title: typeof site.title === 'string' && site.title ? site.title : seed.site.title,
+      tagline: typeof site.tagline === 'string' ? site.tagline : seed.site.tagline,
+      passcodeHash: typeof site.passcodeHash === 'string' ? site.passcodeHash : seed.site.passcodeHash,
+    };
+    if (!(typeof manifest.budgetBytes === 'number' && manifest.budgetBytes > 0)) manifest.budgetBytes = seed.budgetBytes;
     return manifest;
   } catch (err) {
     if (err.code === 'ENOENT') return emptyManifest(config);
     throw err;
   }
+}
+
+/**
+ * Changes the site settings in the manifest and returns the matching config.json contents, so the
+ * two stay in step on the computer that made the change.
+ *
+ * @param {{ siteTitle?: string, siteTagline?: string, passcodeHash?: string, budgetBytes?: number }} changes
+ */
+export function applySiteSettings(manifest, config, changes) {
+  if (changes.siteTitle !== undefined) manifest.site.title = changes.siteTitle;
+  if (changes.siteTagline !== undefined) manifest.site.tagline = changes.siteTagline;
+  if (changes.passcodeHash !== undefined) manifest.site.passcodeHash = changes.passcodeHash;
+  if (changes.budgetBytes !== undefined) manifest.budgetBytes = changes.budgetBytes;
+  return {
+    ...config,
+    siteTitle: manifest.site.title,
+    siteTagline: manifest.site.tagline,
+    passcodeHash: manifest.site.passcodeHash,
+    budgetBytes: manifest.budgetBytes,
+  };
 }
 
 export async function saveManifest(manifest) {
@@ -112,6 +142,10 @@ function cmpDesc(a, b) {
  * fallback identity and a short counter disambiguates same-day albums.
  */
 export function albumId(title, date, existingIds = []) {
+  // The date becomes the start of a folder name, so it has to be a date and nothing else.
+  if (!isAlbumDate(date)) {
+    throw new StudioError('The album date has to look like 2026-09-19.', { status: 400, code: 'bad-date' });
+  }
   const slug = String(title || '')
     .toLowerCase()
     .replace(/[^\p{Letter}\p{Number}]+/gu, '-')
@@ -129,8 +163,27 @@ export function albumId(title, date, existingIds = []) {
   }
 }
 
+export function isAlbumDate(date) {
+  return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date);
+}
+
+/**
+ * The folder of one album. Ids come from request bodies and from manifests fetched from GitHub,
+ * and this path is handed to a recursive delete, so anything that is not a plain single folder
+ * name is refused: "" would be every album at once, "../.." the project itself.
+ */
 export function albumDir(id) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || id.includes('..')) {
+    throw new StudioError('That is not a valid album id.', { status: 400, code: 'bad-album-id' });
+  }
   return join(ALBUMS_DIR, id);
+}
+
+/** A gallery-relative file path from a manifest, as an absolute path, or null when it would leave gallery/albums. */
+export function galleryFile(relative) {
+  if (typeof relative !== 'string') return null;
+  const full = resolve(GALLERY_DIR, relative);
+  return full.startsWith(ALBUMS_DIR + sep) ? full : null;
 }
 
 /** Site-root-relative paths, which is what the manifest and the website use. */
@@ -142,6 +195,7 @@ export function photoPaths(albumIdValue, photoId) {
 }
 
 export async function writePhotoFiles(albumIdValue, photoId, webBuf, thumbBuf) {
+  assertPhotoId(photoId);
   const dir = albumDir(albumIdValue);
   await mkdir(join(dir, 'w'), { recursive: true });
   await mkdir(join(dir, 't'), { recursive: true });
@@ -150,7 +204,14 @@ export async function writePhotoFiles(albumIdValue, photoId, webBuf, thumbBuf) {
   return webBuf.length + thumbBuf.length;
 }
 
+function assertPhotoId(id) {
+  if (typeof id !== 'string' || !/^[0-9a-f]{6,64}$/i.test(id)) {
+    throw new StudioError('That is not a valid photo id.', { status: 400, code: 'bad-photo-id' });
+  }
+}
+
 export async function removePhotoFiles(albumIdValue, photoId) {
+  assertPhotoId(photoId);
   const dir = albumDir(albumIdValue);
   await rm(join(dir, 'w', `${photoId}.avif`), { force: true });
   await rm(join(dir, 't', `${photoId}.avif`), { force: true });

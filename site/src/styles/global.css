@@ -91,6 +91,12 @@ html.is-locked body {
   overflow: hidden;
 }
 
+/* Nor reaching it: every tile is a link to its full-size photo, and the overlay alone does not
+   take them out of the Tab order. Hidden elements cannot be focused, clicked or read aloud. */
+html.is-locked body > :not(.gate) {
+  visibility: hidden;
+}
+
 /* =====================================================================
    Album download panel (built at runtime by scripts/download.js)
    ===================================================================== */

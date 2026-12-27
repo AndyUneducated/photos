@@ -18,7 +18,7 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-function crc32(bytes) {
+export function crc32(bytes) {
   let c = 0xffffffff;
   for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
@@ -34,8 +34,29 @@ function dosStamp(takenAt) {
   };
 }
 
+/** `a/b.avif` taken twice becomes `a/b (2).avif`: two entries with one name unpack as one file. */
+function uniqueName(name, used) {
+  if (!used.has(name)) {
+    used.add(name);
+    return name;
+  }
+  const dot = name.lastIndexOf('.');
+  const slash = name.lastIndexOf('/');
+  const [stem, ext] = dot > slash + 1 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  for (let n = 2; ; n++) {
+    const candidate = `${stem} (${n})${ext}`;
+    if (!used.has(candidate)) {
+      used.add(candidate);
+      return candidate;
+    }
+  }
+}
+
 /**
- * @param {{ name: string, data: Uint8Array, takenAt?: string }[]} entries
+ * `data` may be a Blob, with its `crc` worked out beforehand: the browser can keep a Blob on disk,
+ * so a whole album never has to sit in memory as it would in byte arrays.
+ *
+ * @param {{ name: string, data: Uint8Array | Blob, crc?: number, takenAt?: string }[]} entries
  * @returns {Blob}
  */
 export function zip(entries) {
@@ -43,12 +64,13 @@ export function zip(entries) {
   const encoder = new TextEncoder();
   const parts = [];
   const central = [];
+  const used = new Set();
   let offset = 0;
 
   for (const entry of entries) {
-    const name = encoder.encode(entry.name);
-    const crc = crc32(entry.data);
-    const size = entry.data.length;
+    const name = encoder.encode(uniqueName(entry.name, used));
+    const crc = entry.crc ?? crc32(entry.data);
+    const size = entry.data.size ?? entry.data.length;
     const { time, date } = dosStamp(entry.takenAt);
 
     const local = new DataView(new ArrayBuffer(30));

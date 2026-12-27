@@ -19,8 +19,15 @@ export function renderReview() {
     grid.append(renderCard(entry));
   }
 
-  if (earliest && !$('album-date').value) $('album-date').value = earliest.slice(0, 10);
-  if (!$('album-date').value) $('album-date').value = new Date().toISOString().slice(0, 10);
+  // The date follows the earliest photo until the user types one. Left empty, the studio works it
+  // out the same way at publish; it is never pre-filled with today, which used to stick because
+  // the first render happens before any photo has been read.
+  const dateField = $('album-date');
+  if (!dateField.dataset.wired) {
+    dateField.dataset.wired = '1';
+    dateField.addEventListener('input', () => { dateField.dataset.edited = dateField.value ? '1' : ''; });
+  }
+  if (dateField.dataset.edited !== '1') dateField.value = earliest ? earliest.slice(0, 10) : '';
 
   if (!state.coverFileId || !state.selected.has(state.coverFileId)) {
     state.coverFileId = [...state.selected][0] ?? null;
@@ -204,6 +211,7 @@ export async function publish() {
 
     $('album-title').value = '';
     $('album-date').value = '';
+    $('album-date').dataset.edited = '';
     $('album-location').checked = false;
     $('location-warning').hidden = true;
     $('panel-review').hidden = state.files.size === 0;

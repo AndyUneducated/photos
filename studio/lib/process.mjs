@@ -18,15 +18,21 @@ import { addExif, buildExif } from './avif-exif.mjs';
 // touched exactly once and the cache just holds onto hundreds of megabytes.
 sharp.cache(false);
 
-/** EXIF orientation -> the operations needed to display the image upright. */
+/**
+ * EXIF orientation -> the operations needed to display the image upright.
+ *
+ * sharp mirrors before it rotates whatever order the calls are made in, so the two diagonal
+ * orientations are "mirror, then turn": 5 is flop + 270, 7 is flop + 90. (The other way round
+ * they come out upside down; scripts/test-orientation.mjs holds all eight against sharp's own.)
+ */
 const ORIENTATION_OPS = {
   1: { rotate: 0, flop: false, flip: false },
   2: { rotate: 0, flop: true, flip: false },
   3: { rotate: 180, flop: false, flip: false },
   4: { rotate: 0, flop: false, flip: true },
-  5: { rotate: 90, flop: true, flip: false },
+  5: { rotate: 270, flop: true, flip: false },
   6: { rotate: 90, flop: false, flip: false },
-  7: { rotate: 270, flop: true, flip: false },
+  7: { rotate: 90, flop: true, flip: false },
   8: { rotate: 270, flop: false, flip: false },
 };
 

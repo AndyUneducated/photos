@@ -12,14 +12,12 @@ import { readUrl, writeUrl } from './url.js';
 const gridEl = document.getElementById('grid');
 const filterEl = document.getElementById('filter');
 
-if (gridEl) {
+if (!gridEl) {
+  // An empty gallery still has a gate when a passcode is set; it has to open.
+  createGate(() => {});
+} else {
   const grid = createGrid(gridEl);
   const initial = readUrl();
-
-  const lightbox = createLightbox({
-    gallery: gridEl,
-    onPhotoChange: (id) => writeUrl({ photo: id }),
-  });
 
   // --- album filter -------------------------------------------------------
 
@@ -48,8 +46,6 @@ if (gridEl) {
     chip.addEventListener('click', () => selectAlbum(chip.dataset.album));
   }
 
-  createDownloader({ button: document.getElementById('album-download'), grid });
-
   // --- boot ---------------------------------------------------------------
 
   // A `#p=` deep link wins over `?album=`: the linked photo has to be in the
@@ -61,7 +57,14 @@ if (gridEl) {
   }
   selectAlbum(startAlbum, { animate: false });
 
+  // Nothing that can fetch a photo exists until the gate is passed: the lightbox and the
+  // downloader are created here, not above.
   createGate(() => {
+    const lightbox = createLightbox({
+      gallery: gridEl,
+      onPhotoChange: (id) => writeUrl({ photo: id }),
+    });
+    createDownloader({ button: document.getElementById('album-download'), grid });
     grid.promoteThumbs();
     grid.startReveal();
     if (initial.photo) lightbox.openById(initial.photo);

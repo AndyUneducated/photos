@@ -38,6 +38,16 @@ router.post('/api/albums/delete', asyncRoute(async (req, res) => {
       resolution: readResolution(req.body),
       apply: async (op) => {
         const manifest = await loadManifest(await loadConfig());
+        // Only albums the manifest knows: the id names a folder that is about to be deleted whole.
+        const known = new Set(manifest.albums.map((a) => a.id));
+        const unknown = ids.filter((id) => !known.has(id));
+        if (unknown.length) {
+          throw new StudioError('That album is no longer in the gallery.', {
+            status: 404,
+            code: 'unknown-album',
+            hint: 'Reload the page to see the albums as they are now.',
+          });
+        }
         const removed = await op.step('delete', async (step) => {
           let count = 0;
           for (const id of ids) {

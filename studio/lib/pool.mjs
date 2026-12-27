@@ -29,9 +29,10 @@ export function defaultConcurrency() {
  * @param {number} [options.concurrency]
  * @param {(event: object) => void} [options.onEvent]
  * @param {() => boolean} [options.isCancelled]
+ * @param {boolean} [options.keepResults] false when `onEvent` already takes each result
  * @returns {Promise<Array<{taskId: string, ok: boolean, result?: object, error?: string}>>}
  */
-export async function runBatch(tasks, { opts, concurrency, onEvent = () => {}, isCancelled = () => false }) {
+export async function runBatch(tasks, { opts, concurrency, onEvent = () => {}, isCancelled = () => false, keepResults = true }) {
   if (tasks.length === 0) return [];
 
   const size = Math.max(1, Math.min(concurrency || defaultConcurrency(), tasks.length));
@@ -82,7 +83,9 @@ export async function runBatch(tasks, { opts, concurrency, onEvent = () => {}, i
 
           if (msg.type === 'done') {
             const entry = { taskId: msg.taskId, ok: true, result: msg.result };
-            results.push(entry);
+            // A caller that saves each photo as it arrives (`keepResults: false`) must not have
+            // every encoded file kept here until the batch ends: half a megabyte a photo adds up.
+            results.push(keepResults ? entry : { taskId: msg.taskId, ok: true });
             onEvent({ type: 'done', ...entry });
           } else {
             const entry = { taskId: msg.taskId, ok: false, error: msg.error, stack: msg.stack, filePath: task?.filePath };

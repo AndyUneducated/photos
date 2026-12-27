@@ -16,6 +16,16 @@ import { asyncRoute } from './http.mjs';
 
 export const router = express.Router();
 
+const MAX_ORIGINAL_BYTES = 1024 * 1024 * 1024;
+
+function tooLarge(name) {
+  return new StudioError(`“${name}” is larger than 1 GB, which no photo should be.`, {
+    status: 413,
+    code: 'too-large',
+    hint: 'Check that this is a still photo and not a video.',
+  });
+}
+
 /**
  * Receives one original file, streamed straight to disk. A batch of A7R V frames is several
  * hundred megabytes, so the body is never buffered in memory.
@@ -33,15 +43,30 @@ router.post('/api/stage', asyncRoute(async (req, res) => {
     });
   }
 
+  // No camera writes a still this large; without a ceiling a runaway or hostile upload fills the disk.
+  if (Number(req.headers['content-length']) > MAX_ORIGINAL_BYTES) throw tooLarge(name);
+
   const fileId = randomUUID();
   const dir = join(STAGING_DIR, fileId);
   await mkdir(dir, { recursive: true });
   const originalPath = join(dir, `original${ext}`);
 
   try {
-    await pipeline(req, createWriteStream(originalPath));
+    let received = 0;
+    await pipeline(
+      req,
+      async function* limit(source) {
+        for await (const chunk of source) {
+          received += chunk.length;
+          if (received > MAX_ORIGINAL_BYTES) throw tooLarge(name);
+          yield chunk;
+        }
+      },
+      createWriteStream(originalPath),
+    );
   } catch (err) {
     await rm(dir, { recursive: true, force: true });
+    if (err instanceof StudioError) throw err;
     throw new StudioError(`Copying “${name}” into the studio was interrupted.`, {
       status: err.code === 'ENOSPC' ? 507 : 500,
       code: err.code === 'ENOSPC' ? 'disk-full' : 'stage-interrupted',

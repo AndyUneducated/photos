@@ -110,10 +110,10 @@ function formatNaiveDate(value) {
   return `${p(d.getFullYear(), 4)}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-/** `0.008` -> `1/125`, `2` -> `2s`. */
+/** `0.008` -> `1/125`, `2` -> `2s`, `0.4` -> `0.4s` (as a fraction that would round to "1/3"). */
 function formatExposure(seconds) {
   if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
-  if (seconds >= 1) return `${round(seconds, 1)}s`;
+  if (seconds >= 0.3) return `${round(seconds, 1)}s`;
   return `1/${Math.round(1 / seconds)}`;
 }
 

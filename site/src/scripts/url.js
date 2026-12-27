@@ -13,7 +13,12 @@ export function readUrl() {
   const url = new URL(window.location.href);
   const match = /^#p=(.+)$/.exec(url.hash);
   state.album = url.searchParams.get('album') || 'all';
-  state.photo = match ? decodeURIComponent(match[1]) : null;
+  // A mangled link (`#p=%E0`) is not worth failing the whole page over.
+  try {
+    state.photo = match ? decodeURIComponent(match[1]) : null;
+  } catch {
+    state.photo = null;
+  }
   return { ...state };
 }
 

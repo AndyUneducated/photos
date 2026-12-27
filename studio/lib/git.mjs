@@ -25,6 +25,7 @@ import { spawn } from 'node:child_process';
 import { access, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
+import { StudioError } from './errors.mjs';
 import { GALLERY_DIR, ROOT } from './gallery.mjs';
 
 /**
@@ -71,6 +72,10 @@ export function git(args, { cwd = ROOT, stdin, onStderr, interactive = false } =
     const child = spawn('git', args, { cwd, env, windowsHide: true });
     let stdout = '';
     let stderr = '';
+    // Decoded as one stream: converting chunk by chunk breaks a character that straddles two
+    // chunks, which is how a Chinese album title in a large manifest turned into \uFFFD.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => {
       stderr += d;
@@ -168,13 +173,27 @@ async function samePath(a, b) {
   return (await canon(a)) === (await canon(b));
 }
 
-async function isGalleryWorktree() {
-  const listing = await gitOrNull(['worktree', 'list', '--porcelain']);
-  if (!listing) return false;
-  for (const line of listing.split('\n')) {
-    if (line.startsWith('worktree ') && await samePath(line.slice('worktree '.length), GALLERY_DIR)) return true;
-  }
-  return false;
+/**
+ * Whether `gallery/` is, right now, the checked-out worktree of the gallery branch.
+ *
+ * Asked of the folder itself, not of `git worktree list`: a folder deleted by hand stays listed
+ * (as prunable), and a plain folder that has taken its place belongs to main's repository. Git run
+ * inside such a folder works on main: `add -A` would stage the code, the "gallery" commit would
+ * be the code tree, and a rollback would reset main.
+ */
+export async function isGalleryWorktree() {
+  const top = await gitOrNull(['rev-parse', '--show-toplevel'], { cwd: GALLERY_DIR });
+  return Boolean(top) && samePath(top, GALLERY_DIR);
+}
+
+/** Refuses to run a gallery git command anywhere but in the gallery worktree. See isGalleryWorktree. */
+export async function assertGalleryWorktree() {
+  if (await isGalleryWorktree()) return;
+  throw new StudioError('The gallery folder on this computer is missing or is not set up.', {
+    status: 409,
+    code: 'no-worktree',
+    hint: 'Reload the studio page: it sets the folder up again from what this computer and GitHub hold. Nothing has been changed.',
+  });
 }
 
 /**
@@ -418,18 +437,21 @@ export async function galleryHead() {
 }
 
 export async function isDirty() {
+  if (!(await isGalleryWorktree())) return false;
   const out = await gitOrNull(['status', '--porcelain', '--untracked-files=all'], { cwd: GALLERY_DIR });
   return Boolean(out);
 }
 
 /** Puts the gallery branch and worktree at exactly `commit`, discarding anything uncommitted. */
 export async function checkoutGallery(commit) {
+  await assertGalleryWorktree();
   await git(['reset', '--hard', '--quiet', commit], { cwd: GALLERY_DIR });
   await git(['clean', '-fd', '--quiet'], { cwd: GALLERY_DIR });
 }
 
 /** Restores individual files from a commit into the worktree (used by the merge). */
 export async function restoreFiles(commit, paths) {
+  await assertGalleryWorktree();
   // Batched: Windows caps a command line at ~32k characters and a big album has hundreds of files.
   for (let i = 0; i < paths.length; i += 200) {
     await git(['checkout', commit, '--', ...paths.slice(i, i + 200)], { cwd: GALLERY_DIR });
@@ -445,6 +467,7 @@ export async function restoreFiles(commit, paths) {
  * @returns {Promise<{ commit: string, tree: string, changed: boolean }>}
  */
 export async function commitGallery(message) {
+  await assertGalleryWorktree();
   await syncWorkflow();
   await git(['add', '-A'], { cwd: GALLERY_DIR });
   const tree = await git(['write-tree'], { cwd: GALLERY_DIR });
@@ -491,6 +514,11 @@ export async function pushGallery(commit, expectedRemote, onProgress) {
 }
 
 /** Records that GitHub is known to hold `commit` (after verifying it, e.g. on crash recovery). */
+/** The last commit this machine knows GitHub held, or null. */
+export async function syncedCommit() {
+  return commitOf(REF_SYNCED);
+}
+
 export async function markSynced(commit) {
   await git(['update-ref', REF_SYNCED, commit]);
 }

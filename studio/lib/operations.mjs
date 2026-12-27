@@ -16,15 +16,20 @@
  * Any failure between 2 and 5 puts the branch and the worktree back at the journalled commit, so
  * there is never a half-applied gallery and never a local "success" GitHub did not receive. If the
  * studio itself dies mid-way, the journal is found on the next start and the same rollback runs.
+ *
+ * Once step 5 is over the change stands, whatever happens in step 6: rolling back a gallery GitHub
+ * already holds would make this computer look "ahead" with the old contents, and its next push
+ * would take the album off the site again. A cleanup that fails is reported as a note instead.
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { GALLERY_DIR, ROOT, saveManifest } from './gallery.mjs';
+import { ROOT, galleryFile, saveManifest } from './gallery.mjs';
 import { StudioError, describeError } from './errors.mjs';
 import {
+  assertGalleryWorktree,
   checkoutGallery,
   commitGallery,
   compareWithRemote,
@@ -36,6 +41,7 @@ import {
   mergedManifest,
   pushGallery,
   restoreFiles,
+  syncedCommit,
 } from './git.mjs';
 
 const STATE_DIR = join(ROOT, 'studio', '.state');
@@ -189,6 +195,23 @@ export function transactionSteps(applySteps) {
  * @param {() => Promise<void>} [o.finish]     cleanup that must only happen once GitHub has it
  */
 export async function galleryTransaction(op, { message, push = true, resolution = null, apply, onRollback, journal = {}, finish }) {
+  // Git commands for the gallery run inside gallery/. If that is not the gallery's own worktree
+  // (deleted by hand, never set up), they would act on main instead.
+  await assertGalleryWorktree();
+
+  // A journal still here means an earlier rollback did not go through. Settle it first: building
+  // on top of it would journal the unfinished state as the place to return to.
+  if (await readJournal()) {
+    await recoverInterrupted();
+    if (await readJournal()) {
+      throw new StudioError('An earlier operation was interrupted and could not be undone yet.', {
+        status: 409,
+        code: 'needs-recovery',
+        hint: 'Close the studio and start it again; it finishes the undo on start. Nothing new has been changed.',
+      });
+    }
+  }
+
   let leftovers = false;
   if (await isDirty()) {
     // Only a publish that died before this journal existed leaves these behind. Its staged photos
@@ -221,6 +244,9 @@ export async function galleryTransaction(op, { message, push = true, resolution 
 
   await writeJournal({ opId: op.id, kind: op.kind, title: op.title, startedAt: op.startedAt, head: snapshot, ...journal });
 
+  let applied;
+  let committed;
+  let pushed = false;
   try {
     if (state === 'behind' || (state === 'diverged' && resolution.action === 'merge')) {
       op.addStepAfter('remote', 'pull', 'Bringing in the changes from GitHub');
@@ -231,24 +257,26 @@ export async function galleryTransaction(op, { message, push = true, resolution 
         } else {
           const merged = await mergedManifest(remoteState);
           await checkoutGallery(remoteState.remoteCommit);
-          await restoreFiles(snapshot, merged.addFiles);
-          for (const file of merged.removeFiles) await rm(join(GALLERY_DIR, file), { force: true });
+          await restoreFiles(snapshot, merged.addFiles.filter((file) => galleryFile(file)));
+          for (const file of merged.removeFiles) {
+            const path = galleryFile(file);
+            if (path) await rm(path, { force: true });
+          }
           await saveManifest(merged.manifest);
           step.detail = `Kept ${merged.manifest.albums.length} albums from both computers.`;
         }
       });
     }
 
-    const applied = await apply(op);
+    applied = await apply(op);
 
-    const committed = await op.step('commit', async (step) => {
+    committed = await op.step('commit', async (step) => {
       const c = await commitGallery(typeof message === 'function' ? message() : message);
       step.detail = c.changed ? `Snapshot ${c.commit.slice(0, 7)}` : 'Nothing changed in the gallery';
       return c;
     });
     await updateJournal({ newCommit: committed.commit });
 
-    let pushed = false;
     if (!push) {
       op.skip('push', 'Publishing locally only');
     } else if (!remoteState.remote.remote) {
@@ -277,16 +305,11 @@ export async function galleryTransaction(op, { message, push = true, resolution 
       pushed = true;
     }
 
-    await op.step('finish', async () => {
-      await clearJournal();
-      await finish?.();
-    });
-
-    return { ...applied, git: { changed: committed.changed, commit: committed.commit, pushed, remote: state || 'local' } };
   } catch (err) {
-    await rollback(snapshot, onRollback);
-    const rolledBack =
-      "Nothing was published: this computer's gallery has been put back exactly as it was, and any photos you were publishing are still waiting in the studio.";
+    const undone = await rollback(snapshot, onRollback);
+    const rolledBack = undone
+      ? "Nothing was published: this computer's gallery has been put back exactly as it was, and any photos you were publishing are still waiting in the studio."
+      : 'Nothing was published, but this computer\'s gallery could not be put back automatically. Close the studio and start it again before doing anything else: it finishes the undo on start.';
     if (err instanceof StudioError) {
       err.extra = { ...(err.extra || {}), rolledBack: true };
       // A deliberate refusal (4xx) already says what happened; only unexpected failures need the reassurance.
@@ -302,6 +325,25 @@ export async function galleryTransaction(op, { message, push = true, resolution 
       cause: err,
     });
   }
+
+  // From here on the change stands (see the module comment): nothing below may roll it back.
+  let note;
+  await op.step('finish', async (step) => {
+    try {
+      await clearJournal();
+      await finish?.();
+    } catch (err) {
+      console.error('Cleanup after a finished operation failed:', err);
+      note = `The change itself went through, but tidying up afterwards did not (${err.message}). Photos that were just published may still be listed as waiting; clear them rather than publishing them again.`;
+      step.detail = note;
+    }
+  });
+
+  return {
+    ...applied,
+    git: { changed: committed.changed, commit: committed.commit, pushed, remote: state || 'local' },
+    ...(note ? { note } : {}),
+  };
 }
 
 function describeRemoteState(state, leftovers) {
@@ -332,14 +374,17 @@ async function conflictError(cmp, resolution, cause) {
   );
 }
 
+/** @returns {Promise<boolean>} false when the gallery could not be put back; the journal then stays for a retry */
 async function rollback(snapshot, onRollback) {
   try {
     if (snapshot) await checkoutGallery(snapshot);
     await onRollback?.();
     await clearJournal();
+    return true;
   } catch (err) {
-    // Leave the journal in place so the next start retries the rollback.
+    // Leave the journal in place so the next start (or the next operation) retries the rollback.
     console.error('Rollback failed; it will be retried on the next start:', err);
+    return false;
   }
 }
 
@@ -347,7 +392,11 @@ async function rollback(snapshot, onRollback) {
 
 async function writeJournal(entry) {
   await mkdir(STATE_DIR, { recursive: true });
-  await writeFile(JOURNAL_PATH, JSON.stringify(entry, null, 2), 'utf8');
+  // Written beside and renamed over: a crash half-way through a plain write would leave a journal
+  // that cannot be read, which is the same as no journal, and nothing would be undone.
+  const tmp = `${JOURNAL_PATH}.tmp`;
+  await writeFile(tmp, JSON.stringify(entry, null, 2), 'utf8');
+  await rename(tmp, JOURNAL_PATH);
 }
 
 async function updateJournal(fields) {
@@ -379,8 +428,11 @@ export async function recoverInterrupted(finishCompleted) {
   if (!journal) return null;
 
   if (journal.newCommit) {
-    const remote = await fetchRemoteGallery().catch(() => null);
-    if (remote?.exists && remote.commit === journal.newCommit) {
+    // Either this computer already recorded that the push landed (it died between the push and
+    // clearing the journal, and may be offline now), or GitHub says so.
+    const recorded = (await syncedCommit()) === journal.newCommit;
+    const remote = recorded ? null : await fetchRemoteGallery().catch(() => null);
+    if (recorded || (remote?.exists && remote.commit === journal.newCommit)) {
       await markSynced(journal.newCommit);
       await finishCompleted?.(journal).catch(() => {});
       await clearJournal();
@@ -391,6 +443,8 @@ export async function recoverInterrupted(finishCompleted) {
   const restoreConfig = journal.configBefore !== undefined
     ? () => writeFile(join(ROOT, 'config.json'), journal.configBefore, 'utf8')
     : null;
-  await rollback(journal.head, restoreConfig);
+  if (!(await rollback(journal.head, restoreConfig))) {
+    throw new Error('The gallery could not be put back to where it was before the interrupted operation.');
+  }
   return { title: journal.title, outcome: 'rolled-back', startedAt: journal.startedAt };
 }

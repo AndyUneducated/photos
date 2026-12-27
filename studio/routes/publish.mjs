@@ -14,6 +14,7 @@ import {
   loadConfig,
   loadManifest,
   photoPaths,
+  isAlbumDate,
   saveManifest,
   writePhotoFiles,
 } from '../lib/gallery.mjs';
@@ -36,7 +37,10 @@ router.post('/api/publish', asyncRoute(async (req, res) => {
     push = true,
   } = req.body || {};
 
-  if (fileIds.length === 0) throw new StudioError('No photos are selected.', { status: 400, code: 'no-photos' });
+  if (!Array.isArray(fileIds) || fileIds.length === 0) throw new StudioError('No photos are selected.', { status: 400, code: 'no-photos' });
+  if (date !== undefined && date !== null && date !== '' && !isAlbumDate(date)) {
+    throw new StudioError('The album date has to look like 2026-09-19.', { status: 400, code: 'bad-date' });
+  }
 
   // Checked before starting, so a mistake is reported at once rather than as a failed operation.
   const staged = [];

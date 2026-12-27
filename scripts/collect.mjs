@@ -60,8 +60,12 @@ async function verifyManifest() {
   let manifest;
   try {
     manifest = JSON.parse(await readFile(join(ROOT, 'gallery', 'manifest.json'), 'utf8'));
-  } catch {
-    return;
+  } catch (err) {
+    // No gallery at all is a new site. Albums without a readable manifest is a broken one, and
+    // deploying it would replace the live gallery with an empty page.
+    if (!albums) return;
+    console.error(`collect: gallery/albums exists but gallery/manifest.json cannot be read (${err.message}).`);
+    process.exit(1);
   }
 
   const missing = [];

@@ -11,6 +11,7 @@
 export function parseTakenAt(takenAt) {
   const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(takenAt || '');
   if (!m) return null;
+  if (+m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > 31 || +(m[4] ?? 0) > 23 || +(m[5] ?? 0) > 59) return null;
   return {
     year: +m[1],
     month: +m[2],
@@ -76,9 +77,9 @@ export function formatExif(exif) {
       lens = lens.slice(String(body).length).trim();
     }
     // Only drop the trailing spec when it really is a repeat: the aperture has to match the one
-    // we are about to print, and something has to be left over. That keeps a lens whose actual
-    // name ends in "24-70mm f/2.8" from being erased.
-    const spec = lens.match(/^(.*?)\s*[\d.]+mm\s+f\/([\d.]+)$/i);
+    // we are about to print, and what is left over has to end in a word, not in half a zoom range.
+    // That keeps a lens whose actual name ends in "70-200mm f/2.8" from becoming "Tamron 70-".
+    const spec = lens.match(/^(.*?[^\d.\-\s])\s+[\d.]+mm\s+f\/([\d.]+)$/i);
     if (spec && spec[1] && Number(spec[2]) === exif.fNumber) lens = spec[1];
     if (lens) parts.push(lens);
   }
@@ -108,7 +109,7 @@ export function downloadNames(photos) {
   const names = new Map();
   const used = new Map();
   for (const photo of photos) {
-    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(photo.takenAt || '');
+    const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2}):(\d{2})/.exec(photo.takenAt || '');
     const stem = m ? `${m[1]} ${m[2]}.${m[3]}.${m[4]}` : photo.id;
     const key = `${photo.albumId}/${stem}`;
     const n = (used.get(key) || 0) + 1;

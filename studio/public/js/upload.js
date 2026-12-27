@@ -11,7 +11,8 @@ export function onFilesPicked(fileList) {
   for (const file of files) {
     const entry = { file, name: file.name, bytes: file.size, state: 'queued', progress: 0 };
     const key = `local:${file.name}:${file.size}:${file.lastModified}`;
-    if (!state.files.has(key)) state.files.set(key, entry);
+    // A copy that failed may be dropped in again; anything else already listed is left alone.
+    if (!state.files.has(key) || state.files.get(key).state === 'failed') state.files.set(key, entry);
   }
 
   renderFileList();
