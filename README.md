@@ -61,6 +61,8 @@ flowchart TD
 ## Daily use
 
 Double-click `start.cmd` on Windows or `start.command` on a Mac. The studio opens in a browser.
+It takes `.HIF`, `.HEIC` and `.HEIF` from cameras and phones, and also `.AVIF`, `.JPG`, `.PNG`,
+`.TIFF` and `.WEBP`.
 
 | Step | What you do | Notes |
 | --- | --- | --- |
@@ -88,6 +90,9 @@ in the terminal window, which is when a new machine signs in.
 
 A folder copied from another operating system is fine: the image library is native code, and the
 start script notices it was built for the wrong platform and reinstalls it.
+
+After pulling a newer version of the code, run `npm install` once (the start scripts do it when
+dependencies are missing altogether, not when they have merely changed).
 
 If macOS will not open `start.command` (for example after copying the folder from Windows, which
 drops the executable bit), run it once from Terminal: `bash start.command`. Without the start
@@ -250,8 +255,10 @@ how the site reads a manifest, the post-build collect step), the studio's publis
 two-computer sandbox (a local bare repository standing in for GitHub) covering conflicts,
 rollbacks, crash recovery, a gallery folder deleted by hand and a passcode changed elsewhere. With
 Chrome or Edge installed it also goes through the passcode gate, the conflict dialog, error
-display, album download and lightbox in a headless browser. The decoder tests also run when camera
-files are present in `samples/`. A suite that cannot run is listed as skipped, never as passed.
+display, album download and lightbox in a headless browser (this suite needs Node 22; the studio
+itself runs on 20.11 or later). The HEIF decoder tests need camera files (`.HIF`, `.HEIC`), which
+are not in the repository: put a few in `samples/` and they run too. A suite that cannot run is
+listed as skipped, never as passed.
 
 Every suite works in a throwaway copy of the studio in the temp folder. None of them reads or
 writes this checkout's gallery, `config.json` or staging area, and none pushes anywhere. GitHub

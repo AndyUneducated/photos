@@ -8,11 +8,15 @@
  *     - "Cancel" changes nothing
  *     - a push GitHub refuses shows a readable error with copyable technical details
  *   Site, built into dist/ from that sandbox's gallery:
+ *     - the passcode gate: nothing behind it is fetched, focusable or clickable; a wrong passcode
+ *       is refused, the right one opens it, and a mangled link does not leave it dead
  *     - "Download" saves the album as a ZIP of the published files, named by shooting time and
  *       carrying it in their EXIF; "All" gives one folder per album
  *     - on a phone it hands the photos to the share sheet instead, and explains a refusal
  *     - a photo that fails to download is named in the error
- *     - the lightbox info button is an outlined ring, not a filled disc, and toggles the caption
+ *     - two albums with the same title get a folder each, and cancelling saves nothing
+ *     - the lightbox info button is an outlined ring, not a filled disc, and toggles the caption;
+ *       the caption, the address, the arrow keys, Escape and a #p= link all follow the photo
  *
  * Saves screenshots of each state and prints where. Skips cleanly when no Chromium browser exists.
  * Leaves dist/ holding the sandbox build; `npm run build` makes the real one again.
